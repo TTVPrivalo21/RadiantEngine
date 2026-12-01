@@ -13,7 +13,6 @@ import org.joml.Vector3d;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -39,15 +38,26 @@ public final class AnimationHandler {
         this.model = model;
     }
 
-    /** Advances every animation by one tick, fires effect keyframes and removes finished ones. */
+    /**
+     * Advances every animation by one tick, fires effect keyframes and removes finished ones.
+     *
+     * <p>Iterates over a snapshot and fires effects / events after the update, so effect keyframes, scripts and event
+     * listeners may freely play or stop animations on this rig (no ConcurrentModificationException).</p>
+     */
     public void tick(EffectSink sink) {
-        Iterator<Map.Entry<String, AnimationProperty>> it = properties.entrySet().iterator();
+        if (properties.isEmpty()) {
+            return;
+        }
+        List<AnimationProperty> snapshot = new ArrayList<>(properties.values());
         List<AnimationProperty> ended = null;
-        while (it.hasNext()) {
-            AnimationProperty p = it.next().getValue();
+        List<AnimationProperty> withEffects = null;
+        for (AnimationProperty p : snapshot) {
+            if (properties.get(p.getName()) != p) {
+                continue;
+            }
             boolean alive = p.update();
             if (!alive) {
-                it.remove();
+                properties.remove(p.getName(), p);
                 dirty = true;
                 if (ended == null) {
                     ended = new ArrayList<>(2);
@@ -55,12 +65,20 @@ public final class AnimationHandler {
                 ended.add(p);
                 continue;
             }
-            if (sink != null && p.getPhase() == AnimationProperty.Phase.PLAY) {
-                fireEffects(p, sink);
+            if (sink != null && p.getPhase() == AnimationProperty.Phase.PLAY && !p.getAnimation().getEffects().isEmpty()) {
+                if (withEffects == null) {
+                    withEffects = new ArrayList<>(2);
+                }
+                withEffects.add(p);
             }
         }
         if (dirty) {
             rebuildOrder();
+        }
+        if (withEffects != null) {
+            for (AnimationProperty p : withEffects) {
+                fireEffects(p, sink);
+            }
         }
         if (ended != null) {
             for (AnimationProperty p : ended) {

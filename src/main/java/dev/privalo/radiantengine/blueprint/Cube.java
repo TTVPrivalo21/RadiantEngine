@@ -52,6 +52,21 @@ public final class Cube {
         return inflate;
     }
 
+    /** False when a coordinate is NaN or infinite (corrupted / hand edited .bbmodel). */
+    public boolean isFinite() {
+        for (double[] values : new double[][]{from, to, origin, rotation}) {
+            if (values == null) {
+                continue;
+            }
+            for (double v : values) {
+                if (!Double.isFinite(v)) {
+                    return false;
+                }
+            }
+        }
+        return Double.isFinite(inflate);
+    }
+
     public Map<String, Face> getFaces() {
         return faces;
     }

@@ -36,6 +36,9 @@ public final class ItemModelBuilder {
 
         double maxAbs = 0;
         for (Cube cube : bone.getCubes()) {
+            if (!cube.isFinite()) {
+                continue;
+            }
             double inf = cube.getInflate();
             maxAbs = Math.max(maxAbs, Math.abs(cube.getFrom()[0] - inf - px));
             maxAbs = Math.max(maxAbs, Math.abs(cube.getFrom()[1] - inf - py));
@@ -58,6 +61,9 @@ public final class ItemModelBuilder {
         TreeSet<Integer> usedTextures = new TreeSet<>();
         JsonArray elements = new JsonArray();
         for (Cube cube : bone.getCubes()) {
+            if (!cube.isFinite()) {
+                continue;
+            }
             double inf = cube.getInflate();
             JsonObject element = new JsonObject();
             element.add("from", arr(

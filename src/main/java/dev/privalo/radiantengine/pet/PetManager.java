@@ -2,24 +2,32 @@ package dev.privalo.radiantengine.pet;
 
 import dev.privalo.radiantengine.RadiantEngine;
 import dev.privalo.radiantengine.access.AccessList;
+import dev.privalo.radiantengine.blueprint.Hitbox;
 import dev.privalo.radiantengine.blueprint.RigBlueprint;
 import dev.privalo.radiantengine.gui.CollectionMenu;
 import dev.privalo.radiantengine.model.ActiveRig;
+import dev.privalo.radiantengine.model.SpawnPattern;
 import dev.privalo.radiantengine.mount.MountProfile;
 import dev.privalo.radiantengine.text.Lang;
 import dev.privalo.radiantengine.util.EntityCompat;
+import dev.privalo.radiantengine.util.MathUtil;
 import org.bukkit.Bukkit;
 import org.bukkit.FluidCollisionMode;
+import org.bukkit.GameMode;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
+import org.bukkit.block.Block;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.configuration.file.YamlConfiguration;
+import org.bukkit.entity.Display;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Interaction;
+import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.Projectile;
+import org.bukkit.entity.TextDisplay;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
@@ -27,9 +35,11 @@ import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.inventory.ClickType;
+import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerRespawnEvent;
+import org.bukkit.event.player.PlayerTeleportEvent;
 import org.bukkit.inventory.ItemFlag;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
@@ -42,6 +52,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -51,28 +62,63 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * 3D pets. Definitions, direct per-user assignments and the equipped pet of every player live in pets.yml.
- * Access: permission {@code radiantengine.pet.<id>} / {@code radiantengine.pet.*} or a direct assignment.
+ * 3D pets. Definitions, direct per-user assignments, the equipped pet and the per-player preferences (custom name and
+ * scale) live in pets.yml. Access: permission {@code radiantengine.pet.<id>} / {@code radiantengine.pet.*} or a
+ * direct assignment.
+ *
+ * <p>Movement: pets walk along the trail of their owner (so they go around corners instead of through walls) with an
+ * eased speed, adapt smoothly to the terrain (steps, slabs, ledges, low ceilings), fly or hover, and teleport next to
+ * the owner when they get stuck or too far away. The anchor is teleported every tick and the display parts use the
+ * native teleport / transformation interpolation, so the movement is smooth for every viewer.</p>
  */
 public final class PetManager implements Listener, CollectionMenu.Source {
+
+    /** Per-player settings stored in pets.yml. */
+    private static final class Preferences {
+        String name;
+        double scale = 1.0;
+
+        boolean isEmpty() {
+            return name == null && Math.abs(scale - 1.0) < 1.0E-6;
+        }
+    }
+
+    private static final int TRAIL_SIZE = 48;
+    private static final double TRAIL_STEP = 0.35;
 
     private final RadiantEngine plugin;
     private final File file;
     private final Map<String, PetDefinition> definitions = new LinkedHashMap<>();
     private final AccessList access = new AccessList();
     private final Map<UUID, String> equipped = new LinkedHashMap<>();
+    private final Map<UUID, Preferences> preferences = new LinkedHashMap<>();
     private final Map<UUID, ActivePet> active = new HashMap<>();
     private final Map<UUID, UUID> anchors = new HashMap<>();
+    private final Map<UUID, Long> combatUntil = new HashMap<>();
+    private long now;
 
     private PetDefinition.Defaults defaults;
     private boolean onlyDefined;
+    private boolean persist;
     private double teleportDistance;
     private double stopDistance;
+    private double stayMaxDistance;
+    private double acceleration;
+    private boolean followTrail;
     private boolean hideWhileDisguised;
+    private boolean hideInCombat;
+    private int combatTicks;
+    private boolean showName;
+    private double nameOffset;
+    private int nameMaxLength;
+    private double minPlayerScale;
+    private double maxPlayerScale;
     private boolean rideInteract;
     private boolean allowPassengers;
+    private int teleportTicks;
     private String animIdle;
     private String animWalk;
+    private String animRun;
     private String animSprint;
     private String animJump;
     private String animFly;
@@ -104,15 +150,29 @@ public final class PetManager implements Listener, CollectionMenu.Source {
                 c.getDouble("pets.sprint-speed", 0.42),
                 c.getDouble("pets.follow-distance", 2.2),
                 c.getDouble("pets.fly-height", 1.5),
+                c.getDouble("pets.hover-height", 0.5),
                 c.getBoolean("pets.ride.default-rideable", false));
         rideInteract = c.getBoolean("pets.ride.interact", true);
         allowPassengers = c.getBoolean("pets.ride.allow-passengers", true);
         onlyDefined = c.getBoolean("pets.only-defined", false);
+        persist = c.getBoolean("pets.persist", true);
         teleportDistance = Math.max(4, c.getDouble("pets.teleport-distance", 24));
         stopDistance = Math.max(0.3, c.getDouble("pets.stop-distance", 1.2));
+        stayMaxDistance = Math.max(8, c.getDouble("pets.stay-max-distance", 64));
+        acceleration = Math.max(0.05, Math.min(1, c.getDouble("pets.acceleration", 0.25)));
+        followTrail = c.getBoolean("pets.follow-trail", true);
         hideWhileDisguised = c.getBoolean("pets.hide-while-disguised", false);
+        hideInCombat = c.getBoolean("pets.hide-in-combat", false);
+        combatTicks = (int) Math.max(1, c.getDouble("pets.combat-seconds", 6) * 20);
+        showName = c.getBoolean("pets.name-tag.enabled", true);
+        nameOffset = c.getDouble("pets.name-tag.offset", 0.35);
+        nameMaxLength = Math.max(1, c.getInt("pets.name-tag.max-length", 24));
+        minPlayerScale = Math.max(0.1, c.getDouble("pets.player-scale.min", 0.5));
+        maxPlayerScale = Math.max(minPlayerScale, c.getDouble("pets.player-scale.max", 2.0));
+        teleportTicks = Math.max(1, Math.min(59, plugin.getSettings().teleportTicks));
         animIdle = c.getString("pets.animations.idle", "idle");
         animWalk = c.getString("pets.animations.walk", "walk");
+        animRun = c.getString("pets.animations.run", "run");
         animSprint = c.getString("pets.animations.sprint", "sprint");
         animJump = c.getString("pets.animations.jump", "jump");
         animFly = c.getString("pets.animations.fly", "fly");
@@ -136,14 +196,37 @@ public final class PetManager implements Listener, CollectionMenu.Source {
         ConfigurationSection eq = yaml.getConfigurationSection("equipped");
         if (eq != null) {
             for (String key : eq.getKeys(false)) {
-                try {
-                    equipped.put(UUID.fromString(key), eq.getString(key, "").toLowerCase(Locale.ROOT));
-                } catch (IllegalArgumentException ignored) {
-                    // invalid uuid key, skipped
+                UUID uuid = uuid(key);
+                if (uuid != null) {
+                    equipped.put(uuid, eq.getString(key, "").toLowerCase(Locale.ROOT));
+                }
+            }
+        }
+        preferences.clear();
+        ConfigurationSection prefs = yaml.getConfigurationSection("preferences");
+        if (prefs != null) {
+            for (String key : prefs.getKeys(false)) {
+                UUID uuid = uuid(key);
+                ConfigurationSection s = prefs.getConfigurationSection(key);
+                if (uuid != null && s != null) {
+                    Preferences p = new Preferences();
+                    p.name = s.getString("name");
+                    p.scale = s.getDouble("scale", 1.0);
+                    if (!p.isEmpty()) {
+                        preferences.put(uuid, p);
+                    }
                 }
             }
         }
         respawnAll();
+    }
+
+    private static UUID uuid(String key) {
+        try {
+            return UUID.fromString(key);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 
     public void respawnAll() {
@@ -159,6 +242,7 @@ public final class PetManager implements Listener, CollectionMenu.Source {
         for (UUID owner : new ArrayList<>(active.keySet())) {
             despawn(owner);
         }
+        combatUntil.clear();
     }
 
     private void save() {
@@ -167,7 +251,20 @@ public final class PetManager implements Listener, CollectionMenu.Source {
         access.save(yaml.createSection("assignments"));
         yaml.set("equipped", null);
         ConfigurationSection eq = yaml.createSection("equipped");
-        equipped.forEach((k, v) -> eq.set(k.toString(), v));
+        if (persist) {
+            equipped.forEach((k, v) -> eq.set(k.toString(), v));
+        }
+        yaml.set("preferences", null);
+        ConfigurationSection prefs = yaml.createSection("preferences");
+        preferences.forEach((k, v) -> {
+            if (!v.isEmpty()) {
+                ConfigurationSection s = prefs.createSection(k.toString());
+                s.set("name", v.name);
+                if (Math.abs(v.scale - 1.0) > 1.0E-6) {
+                    s.set("scale", v.scale);
+                }
+            }
+        });
         try {
             yaml.save(file);
         } catch (IOException e) {
@@ -282,6 +379,104 @@ public final class PetManager implements Listener, CollectionMenu.Source {
         return equipped.get(player.getUniqueId());
     }
 
+    // ------------------------------------------------------------------ preferences
+
+    /**
+     * Sets (or clears with null) the name shown over the player's pet.
+     *
+     * @param formatted allow MiniMessage tags (otherwise the text is shown literally)
+     * @return the stored MiniMessage name, or null when cleared
+     */
+    public String setCustomName(Player player, String name, boolean formatted) {
+        Preferences p = preferences.computeIfAbsent(player.getUniqueId(), k -> new Preferences());
+        if (name == null || name.isBlank()) {
+            p.name = null;
+        } else {
+            String text = name.trim();
+            if (!formatted) {
+                text = Lang.escape(text.length() > nameMaxLength ? text.substring(0, nameMaxLength) : text);
+            } else if (plainLength(text) > nameMaxLength * 3) {
+                text = text.substring(0, nameMaxLength * 3);
+            }
+            p.name = text;
+        }
+        cleanPreferences(player.getUniqueId());
+        save();
+        ActivePet pet = active.get(player.getUniqueId());
+        if (pet != null) {
+            updateName(pet, player);
+        }
+        return p.name;
+    }
+
+    private static int plainLength(String mini) {
+        return mini.replaceAll("<[^>]*>", "").length();
+    }
+
+    public String getCustomName(Player player) {
+        Preferences p = preferences.get(player.getUniqueId());
+        return p == null ? null : p.name;
+    }
+
+    /** Sets the player's pet scale multiplier (clamped to pets.player-scale); respawns the pet. @return applied value */
+    public double setPlayerScale(Player player, double scale) {
+        double value = Math.max(minPlayerScale, Math.min(maxPlayerScale, scale));
+        Preferences p = preferences.computeIfAbsent(player.getUniqueId(), k -> new Preferences());
+        p.scale = value;
+        cleanPreferences(player.getUniqueId());
+        save();
+        ActivePet pet = active.get(player.getUniqueId());
+        if (pet != null) {
+            boolean stay = pet.stay;
+            Location stayAt = pet.stayLocation;
+            despawn(player.getUniqueId());
+            restore(player);
+            ActivePet fresh = active.get(player.getUniqueId());
+            if (fresh != null && stay) {
+                fresh.stay = true;
+                fresh.stayLocation = stayAt;
+            }
+        }
+        return value;
+    }
+
+    public double getPlayerScale(Player player) {
+        Preferences p = preferences.get(player.getUniqueId());
+        return p == null ? 1.0 : p.scale;
+    }
+
+    public double getMinPlayerScale() {
+        return minPlayerScale;
+    }
+
+    public double getMaxPlayerScale() {
+        return maxPlayerScale;
+    }
+
+    private void cleanPreferences(UUID owner) {
+        Preferences p = preferences.get(owner);
+        if (p != null && p.isEmpty()) {
+            preferences.remove(owner);
+        }
+    }
+
+    /**
+     * Makes the pet stay where it is (true) or follow its owner again (false).
+     *
+     * @return false when the player has no active pet
+     */
+    public boolean setStay(Player player, boolean stay) {
+        ActivePet pet = active.get(player.getUniqueId());
+        if (pet == null || !pet.isValid()) {
+            return false;
+        }
+        pet.stay = stay;
+        pet.stayLocation = stay ? new Location(pet.anchor.getWorld(), pet.x, pet.y, pet.z, pet.yaw, 0f) : null;
+        pet.trail.clear();
+        pet.speed = 0;
+        return true;
+    }
+
     // ------------------------------------------------------------------ riding
 
     public enum RideResult {
@@ -323,6 +518,8 @@ public final class PetManager implements Listener, CollectionMenu.Source {
         if (plugin.getMountManager().getRiddenEntity(player) == pet.rig.getOwner()) {
             return RideResult.SUCCESS;
         }
+        pet.stay = false;
+        pet.stayLocation = null;
         return plugin.getMountManager().mount(player, pet.rig, null, true) ? RideResult.SUCCESS : RideResult.NO_SEAT;
     }
 
@@ -428,6 +625,11 @@ public final class PetManager implements Listener, CollectionMenu.Source {
         Location target = loc.clone().add(back);
         if (def.movement() == PetDefinition.Movement.FLY) {
             target.add(0, def.flyHeight(), 0);
+        } else {
+            target = SpawnPattern.ground(target);
+            if (def.movement() == PetDefinition.Movement.HOVER) {
+                target.add(0, def.hoverHeight(), 0);
+            }
         }
         target.setPitch(0f);
         target.setYaw(loc.getYaw());
@@ -443,22 +645,19 @@ public final class PetManager implements Listener, CollectionMenu.Source {
         Entity anchor = rig.getOwner().getBase();
         anchor.setInvulnerable(true);
         anchor.setGravity(false);
-        float scale = def.scale() * plugin.getBedrock().petScale(owner);
+        float scale = (float) (def.scale() * getPlayerScale(owner)) * plugin.getBedrock().petScale(owner);
         if (anchor instanceof Interaction interaction) {
             interaction.setInteractionWidth(interaction.getInteractionWidth() * scale);
             interaction.setInteractionHeight(interaction.getInteractionHeight() * scale);
             interaction.setResponsive(false);
         }
-        if (def.name() != null) {
-            anchor.setCustomName(Lang.legacy(Lang.apply(def.name(), "player", owner.getName())));
-            anchor.setCustomNameVisible(false);
-        }
         rig.setScale(scale);
         rig.getStateController().setEnabled(false);
-        ActivePet pet = new ActivePet(owner.getUniqueId(), def, rig, anchor);
+        ActivePet pet = new ActivePet(owner.getUniqueId(), def, rig, anchor, scale);
         pet.animator.setLoop(rig, animIdle);
         active.put(owner.getUniqueId(), pet);
         anchors.put(anchor.getUniqueId(), owner.getUniqueId());
+        updateName(pet, owner);
         return true;
     }
 
@@ -468,14 +667,77 @@ public final class PetManager implements Listener, CollectionMenu.Source {
             return;
         }
         anchors.remove(pet.anchor.getUniqueId());
+        removeNameDisplay(pet);
         if (pet.anchor.isValid()) {
             plugin.getRigManager().removeRig(pet.anchor, true);
+        }
+    }
+
+    // ------------------------------------------------------------------ name tag
+
+    /** Name shown over the pet: the player's custom name, else the name from pets.yml ({player} placeholder). */
+    private String nameOf(ActivePet pet, Player owner) {
+        Preferences p = preferences.get(owner.getUniqueId());
+        if (p != null && p.name != null) {
+            return p.name;
+        }
+        String def = pet.getDefinition().name();
+        return def == null ? null : Lang.apply(def, "player", owner.getName());
+    }
+
+    private void updateName(ActivePet pet, Player owner) {
+        String name = nameOf(pet, owner);
+        pet.nameText = name;
+        if (name == null) {
+            pet.anchor.setCustomName(null);
+            removeNameDisplay(pet);
+            return;
+        }
+        // tag_ bones of the model read the anchor name
+        pet.anchor.setCustomName(Lang.legacy(name));
+        pet.anchor.setCustomNameVisible(false);
+        if (!showName || pet.rig.hasNametagBone()) {
+            removeNameDisplay(pet);
+            return;
+        }
+        if (pet.nameDisplay == null || !pet.nameDisplay.isValid()) {
+            Location at = namePosition(pet);
+            pet.nameDisplay = at.getWorld().spawn(at, TextDisplay.class, d -> {
+                d.setPersistent(false);
+                d.setBillboard(Display.Billboard.CENTER);
+                d.setShadowed(true);
+                d.setSeeThrough(false);
+                d.setTeleportDuration(teleportTicks);
+                d.setViewRange(0.5f);
+                plugin.getKeys().setFlag(d, plugin.getKeys().owned, true);
+            });
+        }
+        Lang.setDisplayText(pet.nameDisplay, name);
+    }
+
+    private Location namePosition(ActivePet pet) {
+        RigBlueprint bp = pet.rig.getBlueprint();
+        Hitbox h = bp.getMainHitbox();
+        double height = (h == null ? 1.0 : h.height()) * pet.scale;
+        return new Location(pet.anchor.getWorld(), pet.x, pet.y + height + nameOffset, pet.z);
+    }
+
+    private void removeNameDisplay(ActivePet pet) {
+        if (pet.nameDisplay != null) {
+            if (pet.nameDisplay.isValid()) {
+                pet.nameDisplay.remove();
+            }
+            pet.nameDisplay = null;
         }
     }
 
     // ------------------------------------------------------------------ movement / animation
 
     private void tick() {
+        now++;
+        if (!combatUntil.isEmpty()) {
+            combatUntil.values().removeIf(until -> until < now);
+        }
         if (active.isEmpty()) {
             return;
         }
@@ -488,6 +750,7 @@ public final class PetManager implements Listener, CollectionMenu.Source {
             if (!pet.anchor.isValid()) {
                 active.remove(pet.getOwner());
                 anchors.remove(pet.anchor.getUniqueId());
+                removeNameDisplay(pet);
                 restore(owner);
                 continue;
             }
@@ -495,91 +758,296 @@ public final class PetManager implements Listener, CollectionMenu.Source {
                 continue;
             }
             pet.ticks++;
-            pet.rig.setHidden(hideWhileDisguised && plugin.getDisguiseManager().isDisguised(owner));
+            boolean hidden = owner.getGameMode() == GameMode.SPECTATOR
+                    || (hideWhileDisguised && plugin.getDisguiseManager().isDisguised(owner))
+                    || (hideInCombat && combatUntil.containsKey(owner.getUniqueId()));
+            pet.rig.setHidden(hidden);
             if (isRidden(pet)) {
                 Location at = pet.anchor.getLocation();
                 pet.x = at.getX();
                 pet.y = at.getY();
                 pet.z = at.getZ();
                 pet.yaw = at.getYaw();
+                pet.trail.clear();
+                pet.speed = 0;
                 animateRidden(pet);
+                moveName(pet, hidden);
                 continue;
             }
             move(pet, owner);
             animate(pet, owner);
+            moveName(pet, hidden);
         }
+    }
+
+    private void moveName(ActivePet pet, boolean hidden) {
+        TextDisplay d = pet.nameDisplay;
+        if (d == null) {
+            return;
+        }
+        if (!d.isValid()) {
+            pet.nameDisplay = null;
+            Player owner = Bukkit.getPlayer(pet.getOwner());
+            if (owner != null) {
+                updateName(pet, owner);
+            }
+            return;
+        }
+        Location at = namePosition(pet);
+        if (d.getWorld() != at.getWorld()) {
+            removeNameDisplay(pet);
+            return;
+        }
+        if (d.getLocation().distanceSquared(at) > 1.0E-4) {
+            d.teleport(at);
+        }
+        float range = hidden ? 0f : 0.5f;
+        if (d.getViewRange() != range) {
+            d.setViewRange(range);
+        }
+    }
+
+    private void recordTrail(ActivePet pet, Location ownerLoc) {
+        double[] last = pet.trail.peekLast();
+        if (last == null || Math.pow(last[0] - ownerLoc.getX(), 2) + Math.pow(last[2] - ownerLoc.getZ(), 2)
+                + Math.pow(last[1] - ownerLoc.getY(), 2) > TRAIL_STEP * TRAIL_STEP) {
+            pet.trail.addLast(new double[]{ownerLoc.getX(), ownerLoc.getY(), ownerLoc.getZ()});
+            while (pet.trail.size() > TRAIL_SIZE) {
+                pet.trail.pollFirst();
+            }
+        }
+    }
+
+    /**
+     * Point of the owner's trail that is {@code distance} blocks behind the owner, measured along the path. Points the
+     * pet has already passed are dropped. Returns null when the trail is shorter than that.
+     */
+    private double[] trailTarget(ActivePet pet, Location ownerLoc, double distance) {
+        // drop points the pet already reached
+        while (pet.trail.size() > 1) {
+            double[] first = pet.trail.peekFirst();
+            if (Math.pow(first[0] - pet.x, 2) + Math.pow(first[2] - pet.z, 2) < 0.36) {
+                pet.trail.pollFirst();
+            } else {
+                break;
+            }
+        }
+        double walked = 0;
+        double px = ownerLoc.getX();
+        double py = ownerLoc.getY();
+        double pz = ownerLoc.getZ();
+        Iterator<double[]> it = pet.trail.descendingIterator();
+        while (it.hasNext()) {
+            double[] p = it.next();
+            walked += Math.sqrt(Math.pow(p[0] - px, 2) + Math.pow(p[2] - pz, 2));
+            if (walked >= distance) {
+                return p;
+            }
+            px = p[0];
+            py = p[1];
+            pz = p[2];
+        }
+        return null;
+    }
+
+    private void teleportNear(ActivePet pet, Player owner) {
+        Location target = behind(owner, pet.getDefinition());
+        pet.x = target.getX();
+        pet.y = target.getY();
+        pet.z = target.getZ();
+        pet.yaw = owner.getLocation().getYaw();
+        pet.speed = 0;
+        pet.verticalSpeed = 0;
+        pet.stuckTicks = 0;
+        pet.trail.clear();
+        EntityCompat.teleportWithPassengers(pet.anchor, new Location(target.getWorld(), pet.x, pet.y, pet.z, pet.yaw, 0f));
+        pet.moving = false;
     }
 
     private void move(ActivePet pet, Player owner) {
         PetDefinition def = pet.getDefinition();
         Location ownerLoc = owner.getLocation();
         World world = ownerLoc.getWorld();
-        Location target = behind(owner, def);
-        boolean sameWorld = pet.anchor.getWorld().equals(world);
-        double dx = target.getX() - pet.x;
-        double dz = target.getZ() - pet.z;
-        double horizontal = Math.sqrt(dx * dx + dz * dz);
-        double ownerDistance = sameWorld
-                ? Math.sqrt(Math.pow(ownerLoc.getX() - pet.x, 2) + Math.pow(ownerLoc.getY() - pet.y, 2) + Math.pow(ownerLoc.getZ() - pet.z, 2))
-                : Double.MAX_VALUE;
-
-        if (!sameWorld || ownerDistance > teleportDistance) {
-            pet.x = target.getX();
-            pet.y = def.movement() == PetDefinition.Movement.FLY ? target.getY() : ownerLoc.getY();
-            pet.z = target.getZ();
-            pet.yaw = ownerLoc.getYaw();
-            Location tp = new Location(world, pet.x, pet.y, pet.z, pet.yaw, 0f);
-            EntityCompat.teleportWithPassengers(pet.anchor, tp);
-            pet.moving = false;
+        if (!pet.anchor.getWorld().equals(world)) {
+            // changing worlds is handled by the world change event; never drag entities across worlds
             return;
         }
+        double ownerDistance = Math.sqrt(Math.pow(ownerLoc.getX() - pet.x, 2) + Math.pow(ownerLoc.getY() - pet.y, 2)
+                + Math.pow(ownerLoc.getZ() - pet.z, 2));
 
-        double step = 0;
-        if (horizontal > stopDistance * 0.5 && ownerDistance > stopDistance) {
-            double speed = owner.isSprinting() ? def.sprintSpeed() : def.speed();
-            speed = Math.max(speed, Math.min(horizontal * 0.12, def.sprintSpeed() * 1.6));
-            step = Math.min(speed, horizontal);
-            pet.x += dx / horizontal * step;
-            pet.z += dz / horizontal * step;
-        }
-        pet.moving = step > 0.02;
-
-        if (def.movement() == PetDefinition.Movement.FLY) {
-            double hover = Math.sin(pet.ticks / 12.0) * 0.12;
-            double targetY = ownerLoc.getY() + def.flyHeight() + hover;
-            pet.y += Math.max(-0.3, Math.min(0.3, (targetY - pet.y) * 0.25));
-        } else {
-            double ground = groundY(world, pet.x, pet.y, pet.z);
-            if (Double.isNaN(ground)) {
-                pet.y -= 0.4;
-                if (ownerLoc.getY() - pet.y > 6) {
-                    pet.y = ownerLoc.getY();
-                }
+        if (pet.stay) {
+            if (ownerDistance > stayMaxDistance) {
+                pet.stay = false;
+                pet.stayLocation = null;
             } else {
-                double diff = ground - pet.y;
-                pet.y += diff > 0 ? Math.min(diff, 0.55) : Math.max(diff, -0.6);
+                stayStill(pet, owner, world);
+                return;
             }
         }
-
-        float desiredYaw;
-        if (pet.moving) {
-            Location dir = new Location(world, 0, 0, 0);
-            dir.setDirection(new Vector(dx, 0, dz));
-            desiredYaw = dir.getYaw();
-        } else {
-            Location dir = new Location(world, 0, 0, 0);
-            dir.setDirection(new Vector(ownerLoc.getX() - pet.x, 0, ownerLoc.getZ() - pet.z));
-            desiredYaw = dir.getYaw();
+        if (ownerDistance > teleportDistance || pet.stuckTicks > 60) {
+            teleportNear(pet, owner);
+            return;
         }
-        pet.yaw = dev.privalo.radiantengine.util.MathUtil.approachDegrees(pet.yaw, desiredYaw, pet.moving ? 25f : 10f);
-        Location next = new Location(world, pet.x, pet.y, pet.z, pet.yaw, 0f);
-        EntityCompat.teleportWithPassengers(pet.anchor, next);
+        recordTrail(pet, ownerLoc);
+
+        double[] trailPoint = followTrail ? trailTarget(pet, ownerLoc, def.followDistance()) : null;
+        double tx;
+        double tz;
+        if (trailPoint != null) {
+            tx = trailPoint[0];
+            tz = trailPoint[2];
+        } else {
+            Location b = behind(owner, def);
+            tx = b.getX();
+            tz = b.getZ();
+        }
+        double dx = tx - pet.x;
+        double dz = tz - pet.z;
+        double horizontal = Math.sqrt(dx * dx + dz * dz);
+
+        boolean wantsToMove = horizontal > 0.15 && ownerDistance > stopDistance;
+        double desired = 0;
+        if (wantsToMove) {
+            boolean ownerRunning = owner.isSprinting() || owner.isFlying() || owner.isGliding();
+            desired = ownerRunning ? def.sprintSpeed() : def.speed();
+            // catch up when far behind (never more than 2.5x)
+            double lag = ownerDistance - def.followDistance();
+            if (lag > 2) {
+                desired = Math.min(def.sprintSpeed() * 2.5, desired * (1 + (lag - 2) * 0.15));
+            }
+            desired = Math.min(desired, horizontal);
+        }
+        pet.speed += (desired - pet.speed) * acceleration;
+        if (pet.speed < 0.005 && !wantsToMove) {
+            pet.speed = 0;
+        }
+        double startX = pet.x;
+        double startZ = pet.z;
+        if (pet.speed > 0 && horizontal > 1.0E-3) {
+            double step = Math.min(pet.speed, horizontal);
+            double nx = pet.x + dx / horizontal * step;
+            double nz = pet.z + dz / horizontal * step;
+            if (def.movement() == PetDefinition.Movement.FLY || canEnter(world, nx, pet.y, nz, pet.scale)) {
+                pet.x = nx;
+                pet.z = nz;
+            }
+        }
+        double progress = Math.sqrt(Math.pow(pet.x - startX, 2) + Math.pow(pet.z - startZ, 2));
+        pet.moving = progress > 0.02;
+        pet.running = pet.moving && pet.speed > (def.speed() + def.sprintSpeed()) / 2;
+        pet.stuckTicks = wantsToMove && progress < 0.01 && horizontal > 1.0 ? pet.stuckTicks + 1 : 0;
+
+        verticalMove(pet, def, world, ownerLoc);
+        turn(pet, world, ownerLoc, dx, dz);
+        EntityCompat.teleportWithPassengers(pet.anchor, new Location(world, pet.x, pet.y, pet.z, pet.yaw, 0f));
     }
 
-    /** Ground height below (x, z) searched from slightly above the pet, or NaN if nothing within 4 blocks. */
+    private void stayStill(ActivePet pet, Player owner, World world) {
+        Location at = pet.stayLocation;
+        if (at == null || at.getWorld() != world) {
+            pet.stay = false;
+            return;
+        }
+        pet.moving = false;
+        pet.running = false;
+        pet.speed = 0;
+        pet.x = at.getX();
+        pet.z = at.getZ();
+        verticalMove(pet, pet.getDefinition(), world, owner.getLocation());
+        double dx = owner.getLocation().getX() - pet.x;
+        double dz = owner.getLocation().getZ() - pet.z;
+        turn(pet, world, owner.getLocation(), dx, dz);
+        EntityCompat.teleportWithPassengers(pet.anchor, new Location(world, pet.x, pet.y, pet.z, pet.yaw, 0f));
+    }
+
+    private void verticalMove(ActivePet pet, PetDefinition def, World world, Location ownerLoc) {
+        switch (def.movement()) {
+            case FLY -> {
+                double hover = Math.sin(pet.ticks / 12.0) * 0.12;
+                double targetY = ownerLoc.getY() + def.flyHeight() + hover;
+                pet.y += Math.max(-0.35, Math.min(0.35, (targetY - pet.y) * 0.18));
+                pet.climbTicks = 0;
+            }
+            case HOVER -> {
+                double ground = groundY(world, pet.x, pet.y - def.hoverHeight(), pet.z);
+                double base = Double.isNaN(ground) ? ownerLoc.getY() : ground;
+                double targetY = base + def.hoverHeight() + Math.sin(pet.ticks / 10.0) * 0.06;
+                pet.y += Math.max(-0.4, Math.min(0.4, (targetY - pet.y) * 0.25));
+                pet.climbTicks = 0;
+            }
+            default -> {
+                double ground = groundY(world, pet.x, pet.y, pet.z);
+                if (Double.isNaN(ground)) {
+                    // falling: accelerate like gravity, snap back when the owner is far above
+                    pet.verticalSpeed = Math.max(-0.8, pet.verticalSpeed - 0.08);
+                    pet.y += pet.verticalSpeed;
+                    if (ownerLoc.getY() - pet.y > 8) {
+                        pet.y = ownerLoc.getY();
+                        pet.verticalSpeed = 0;
+                    }
+                    return;
+                }
+                pet.verticalSpeed = 0;
+                double diff = ground - pet.y;
+                if (diff > 0.05) {
+                    // steps and slabs are climbed smoothly; higher blocks with a short jump
+                    pet.y += Math.min(diff, diff > 0.6 ? 0.42 : 0.25);
+                    if (diff > 0.6) {
+                        pet.climbTicks = 8;
+                    }
+                } else if (diff < -0.05) {
+                    pet.y += Math.max(diff, diff < -1 ? -0.6 : -0.3);
+                } else {
+                    pet.y = ground;
+                }
+                if (pet.climbTicks > 0) {
+                    pet.climbTicks--;
+                }
+            }
+        }
+    }
+
+    private void turn(ActivePet pet, World world, Location ownerLoc, double dx, double dz) {
+        double fx = pet.moving ? dx : ownerLoc.getX() - pet.x;
+        double fz = pet.moving ? dz : ownerLoc.getZ() - pet.z;
+        if (fx * fx + fz * fz < 1.0E-4) {
+            return;
+        }
+        float desiredYaw = (float) Math.toDegrees(Math.atan2(-fx, fz));
+        float delta = MathUtil.wrapDegrees(desiredYaw - pet.yaw);
+        // proportional turn with a cap: fast for big changes, never snapping, no jitter for tiny ones
+        float step = Math.abs(delta) < 1.5f ? 0f : delta * (pet.moving ? 0.35f : 0.2f);
+        float max = pet.moving ? 22f : 9f;
+        pet.yaw = MathUtil.wrapDegrees(pet.yaw + Math.max(-max, Math.min(max, step)));
+    }
+
+    /** False when a WALK / HOVER pet would walk into a wall (one block high steps are allowed). */
+    private static boolean canEnter(World world, double x, double y, double z, float scale) {
+        int bx = (int) Math.floor(x);
+        int bz = (int) Math.floor(z);
+        if (!world.getBlockAt(bx, (int) Math.floor(y + 1.2), bz).isPassable()) {
+            return false;
+        }
+        return scale <= 1.2f || world.getBlockAt(bx, (int) Math.floor(y + 2.2), bz).isPassable();
+    }
+
+    /**
+     * Ground height below (x, z). The downward ray starts above a possible step (up to 1.3 blocks) but just under any
+     * ceiling above the pet, so pets inside tunnels never climb onto the roof. NaN when there is nothing within 4 blocks.
+     */
     private static double groundY(World world, double x, double y, double z) {
-        Location start = new Location(world, x, y + 1.25, z);
-        RayTraceResult hit = world.rayTraceBlocks(start, new Vector(0, -1, 0), 5.25, FluidCollisionMode.NEVER, true);
+        int bx = (int) Math.floor(x);
+        int bz = (int) Math.floor(z);
+        double startY = y + 1.3;
+        boolean body = world.getBlockAt(bx, (int) Math.floor(y + 0.5), bz).isPassable();
+        if (body) {
+            int ceiling = (int) Math.floor(y + 1.3);
+            if (!world.getBlockAt(bx, ceiling, bz).isPassable()) {
+                startY = Math.max(y + 0.05, ceiling - 0.01);
+            }
+        }
+        Location start = new Location(world, x, startY, z);
+        RayTraceResult hit = world.rayTraceBlocks(start, new Vector(0, -1, 0), startY - y + 4.0, FluidCollisionMode.NEVER, true);
         return hit == null ? Double.NaN : hit.getHitPosition().getY();
     }
 
@@ -592,12 +1060,14 @@ public final class PetManager implements Listener, CollectionMenu.Source {
         }
         pet.lastOwnerY = oy;
         ActiveRig rig = pet.rig;
-        if (pet.ownerJumpTicks > 0) {
-            pet.animator.setLoop(rig, animJump, animWalk, animIdle);
-        } else if (pet.moving && pet.getDefinition().movement() == PetDefinition.Movement.FLY) {
-            pet.animator.setLoop(rig, animFly, owner.isSprinting() ? animSprint : animWalk, animWalk, animIdle);
-        } else if (pet.moving && owner.isSprinting()) {
-            pet.animator.setLoop(rig, animSprint, animWalk, animIdle);
+        PetDefinition.Movement movement = pet.getDefinition().movement();
+        boolean airborne = movement == PetDefinition.Movement.WALK && pet.verticalSpeed < -0.1;
+        if (movement == PetDefinition.Movement.WALK && (pet.climbTicks > 0 || pet.ownerJumpTicks > 0 || airborne)) {
+            pet.animator.setLoop(rig, animJump, pet.moving ? animWalk : animIdle, animIdle);
+        } else if (movement != PetDefinition.Movement.WALK) {
+            pet.animator.setLoop(rig, animFly, pet.running ? animRun : animWalk, animSprint, animWalk, animIdle);
+        } else if (pet.running) {
+            pet.animator.setLoop(rig, animRun, animSprint, animWalk, animIdle);
         } else if (pet.moving) {
             pet.animator.setLoop(rig, animWalk, animIdle);
         } else {
@@ -619,7 +1089,12 @@ public final class PetManager implements Listener, CollectionMenu.Source {
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onQuit(PlayerQuitEvent event) {
-        despawn(event.getPlayer().getUniqueId());
+        UUID id = event.getPlayer().getUniqueId();
+        despawn(id);
+        combatUntil.remove(id);
+        if (!persist && equipped.remove(id) != null) {
+            save();
+        }
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
@@ -637,17 +1112,65 @@ public final class PetManager implements Listener, CollectionMenu.Source {
         }, 5L);
     }
 
+    /** The pet is removed in the old world and summoned again next to the owner in the new one. */
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onWorldChange(PlayerChangedWorldEvent event) {
+        Player player = event.getPlayer();
+        if (!active.containsKey(player.getUniqueId())) {
+            return;
+        }
+        despawn(player.getUniqueId());
+        Bukkit.getScheduler().runTaskLater(plugin, () -> {
+            if (player.isOnline()) {
+                restore(player);
+            }
+        }, 10L);
+    }
+
+    /** Long teleports in the same world bring the pet along (stay mode is cancelled). */
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onTeleport(PlayerTeleportEvent event) {
+        ActivePet pet = active.get(event.getPlayer().getUniqueId());
+        if (pet == null || event.getTo() == null || event.getFrom().getWorld() != event.getTo().getWorld()) {
+            return;
+        }
+        if (event.getFrom().distanceSquared(event.getTo()) > 16 * 16) {
+            pet.stay = false;
+            pet.stayLocation = null;
+            pet.trail.clear();
+            Player player = event.getPlayer();
+            Bukkit.getScheduler().runTask(plugin, () -> {
+                ActivePet current = active.get(player.getUniqueId());
+                if (current == pet && player.isOnline() && current.isValid() && !isRidden(current)) {
+                    teleportNear(current, player);
+                }
+            });
+        }
+    }
+
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onOwnerAttack(EntityDamageByEntityEvent event) {
         Entity damager = event.getDamager();
         if (damager instanceof Projectile projectile && projectile.getShooter() instanceof Player shooter) {
             damager = shooter;
         }
-        if (damager instanceof Player player) {
+        if (damager instanceof Player player && !isPetBase(event.getEntity())) {
             ActivePet pet = active.get(player.getUniqueId());
-            if (pet != null && pet.isValid() && !isPetBase(event.getEntity())) {
+            if (event.getEntity() instanceof LivingEntity) {
+                markCombat(player);
+            }
+            if (pet != null && pet.isValid()) {
                 pet.animator.oneShot(pet.rig, animOwnerAttack, "attack");
             }
+        }
+        if (event.getEntity() instanceof Player victim && !(event.getDamager() instanceof Interaction)) {
+            markCombat(victim);
+        }
+    }
+
+    private void markCombat(Player player) {
+        if (hideInCombat && active.containsKey(player.getUniqueId())) {
+            combatUntil.put(player.getUniqueId(), now + combatTicks);
         }
     }
 
@@ -696,7 +1219,12 @@ public final class PetManager implements Listener, CollectionMenu.Source {
             List<String> lore = new ArrayList<>();
             lore.add(Lang.legacy("<gray>Modelo: <white>" + Lang.escape(def == null ? id : def.model())));
             if (def != null) {
-                lore.add(Lang.legacy("<gray>Movimiento: <white>" + (def.movement() == PetDefinition.Movement.FLY ? "vuela" : "camina")));
+                String movement = switch (def.movement()) {
+                    case FLY -> "vuela";
+                    case HOVER -> "flota";
+                    case WALK -> "camina";
+                };
+                lore.add(Lang.legacy("<gray>Movimiento: <white>" + movement));
             }
             lore.add("");
             lore.add(Lang.legacy(current ? "<red>Click izquierdo: guardar mascota" : "<green>Click izquierdo: invocar mascota"));

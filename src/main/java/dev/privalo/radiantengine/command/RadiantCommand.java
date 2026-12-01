@@ -6,6 +6,8 @@ import dev.privalo.radiantengine.blueprint.RigBlueprint;
 import dev.privalo.radiantengine.config.Settings;
 import dev.privalo.radiantengine.access.AccessList;
 import dev.privalo.radiantengine.cosmetic.CosmeticManager;
+import dev.privalo.radiantengine.emote.EmoteDefinition;
+import dev.privalo.radiantengine.emote.EmoteManager;
 import dev.privalo.radiantengine.gui.RigMenu;
 import dev.privalo.radiantengine.pet.PetManager;
 import dev.privalo.radiantengine.hologram.HologramManager;
@@ -46,7 +48,8 @@ public final class RadiantCommand implements TabExecutor {
 
     private static final List<String> SUBCOMMANDS = List.of(
             "help", "reload", "list", "info", "spawn", "summon", "apply", "remove", "kill", "killall",
-            "disguise", "undisguise", "selfview", "playanim", "stopanim", "tint", "mount", "dismount", "npc", "holo", "pet", "cosmetic", "gui");
+            "disguise", "undisguise", "selfview", "playanim", "stopanim", "tint", "mount", "dismount", "npc", "holo", "pet", "cosmetic",
+            "emote", "emotes", "gui");
 
     private final RadiantEngine plugin;
     private final Lang lang;
@@ -63,6 +66,7 @@ public final class RadiantCommand implements TabExecutor {
             case "dismount" -> "mount";
             case "selfview" -> "disguise";
             case "killall" -> "kill";
+            case "emotes" -> "emote";
             default -> sub;
         };
     }
@@ -102,6 +106,8 @@ public final class RadiantCommand implements TabExecutor {
                 case "holo" -> holo(sender, label, args);
                 case "pet" -> pet(sender, label, args);
                 case "cosmetic" -> cosmetic(sender, label, args);
+                case "emote" -> emote(sender, label, args);
+                case "emotes" -> emotes(sender, label);
                 case "gui" -> gui(sender);
                 default -> lang.send(sender, "unknown-subcommand", "label", label);
             }
@@ -914,6 +920,58 @@ public final class RadiantCommand implements TabExecutor {
                     lang.send(sender, "pet-unassigned", "pet", id, "count", pets.unassign(targets, id));
                 }
             }
+            case "name", "rename" -> {
+                Player player = requirePlayer(sender);
+                if (player == null) {
+                    return;
+                }
+                if (!player.hasPermission("radiantengine.pet.rename")) {
+                    lang.send(sender, "no-permission");
+                    return;
+                }
+                if (args.length < 3) {
+                    lang.send(sender, "pet-name-usage", "label", label);
+                    return;
+                }
+                String text = String.join(" ", java.util.Arrays.copyOfRange(args, 2, args.length));
+                if (text.equalsIgnoreCase("reset") || text.equalsIgnoreCase("off") || text.equalsIgnoreCase("none")) {
+                    pets.setCustomName(player, null, false);
+                    lang.send(sender, "pet-name-reset");
+                    return;
+                }
+                String stored = pets.setCustomName(player, text, player.hasPermission("radiantengine.pet.rename.format"));
+                lang.sendText(sender, lang.format("pet-name-set").replace("{name}", stored == null ? "-" : stored));
+            }
+            case "scale", "size" -> {
+                Player player = requirePlayer(sender);
+                if (player == null) {
+                    return;
+                }
+                if (!player.hasPermission("radiantengine.pet.scale")) {
+                    lang.send(sender, "no-permission");
+                    return;
+                }
+                if (args.length < 3) {
+                    lang.send(sender, "pet-scale-current", "scale", String.format(Locale.ROOT, "%.2f", pets.getPlayerScale(player)),
+                            "min", pets.getMinPlayerScale(), "max", pets.getMaxPlayerScale());
+                    return;
+                }
+                double value = args[2].equalsIgnoreCase("reset") ? 1.0 : Double.parseDouble(args[2]);
+                double applied = pets.setPlayerScale(player, value);
+                lang.send(sender, "pet-scale-set", "scale", String.format(Locale.ROOT, "%.2f", applied));
+            }
+            case "stay", "sit" -> {
+                Player player = requirePlayer(sender);
+                if (player != null) {
+                    lang.send(sender, pets.setStay(player, true) ? "pet-stay" : "pet-none");
+                }
+            }
+            case "follow", "come" -> {
+                Player player = requirePlayer(sender);
+                if (player != null) {
+                    lang.send(sender, pets.setStay(player, false) ? "pet-follow" : "pet-none");
+                }
+            }
             default -> lang.send(sender, "pet-usage", "label", label);
         }
     }
@@ -1003,6 +1061,85 @@ public final class RadiantCommand implements TabExecutor {
             sb.append(args[i]);
         }
         return sb.toString();
+    }
+
+    // ------------------------------------------------------------------ emotes
+
+    /** Sends a message whose {emote} placeholder is a MiniMessage display name (not escaped). */
+    private void sendEmote(CommandSender sender, String key, String emoteName, Object... placeholders) {
+        lang.sendText(sender, lang.format(key, placeholders).replace("{emote}", emoteName));
+    }
+
+    private void emote(CommandSender sender, String label, String[] args) {
+        EmoteManager emotes = plugin.getEmoteManager();
+        if (args.length < 2) {
+            lang.send(sender, "emote-usage", "label", label);
+            return;
+        }
+        String id = args[1].toLowerCase(Locale.ROOT);
+        if (id.equals("list")) {
+            emotes(sender, label);
+            return;
+        }
+        Player target;
+        if (args.length > 2) {
+            if (!sender.hasPermission("radiantengine.emote.others")) {
+                lang.send(sender, "no-permission");
+                return;
+            }
+            target = Bukkit.getPlayerExact(args[2]);
+            if (target == null) {
+                lang.send(sender, "player-not-found", "player", args[2]);
+                return;
+            }
+        } else {
+            target = requirePlayer(sender);
+            if (target == null) {
+                return;
+            }
+        }
+        boolean self = target.equals(sender);
+        if (id.equals("stop")) {
+            lang.send(sender, emotes.stop(target) ? "emote-stopped" : "emote-none");
+            return;
+        }
+        EmoteDefinition def = emotes.get(id);
+        String name = def == null ? Lang.escape(id) : def.displayName();
+        switch (emotes.play(target, id, self)) {
+            case STARTED -> {
+                if (self) {
+                    sendEmote(sender, "emote-started", name, "label", label);
+                } else {
+                    sendEmote(sender, "emote-forced", name, "player", target.getName());
+                }
+            }
+            case UNKNOWN -> lang.send(sender, "emote-unknown", "emote", id, "label", label);
+            case NO_PERMISSION -> sendEmote(sender, "emote-no-permission", name);
+            case NOT_NOW -> lang.send(sender, "emote-not-now");
+            case NO_ANIMATION -> sendEmote(sender, "emote-no-animation", name);
+            case DISABLED -> lang.send(sender, "emote-disabled");
+        }
+    }
+
+    private void emotes(CommandSender sender, String label) {
+        EmoteManager emotes = plugin.getEmoteManager();
+        List<EmoteDefinition> list = new ArrayList<>();
+        if (sender instanceof Player p) {
+            list.addAll(emotes.available(p));
+        } else {
+            list.addAll(emotes.all());
+        }
+        if (list.isEmpty()) {
+            lang.send(sender, "emote-list-empty");
+            return;
+        }
+        String template = lang.raw("emote-list-entry");
+        List<String> entries = new ArrayList<>();
+        for (EmoteDefinition def : list) {
+            entries.add(Lang.apply(template, "label", label, "id", def.id()).replace("{name}", def.displayName()));
+        }
+        lang.send(sender, "emote-list-header", "count", list.size(), "label", label);
+        Lang.sendRaw(sender, String.join("<dark_gray>, </dark_gray>", entries));
     }
 
     private void gui(CommandSender sender) {
@@ -1213,7 +1350,7 @@ public final class RadiantCommand implements TabExecutor {
                     List<String> actions = new ArrayList<>(List.of("gui", "list",
                             pet ? "summon" : "equip", pet ? "dismiss" : "unequip"));
                     if (pet) {
-                        actions.add("ride");
+                        actions.addAll(List.of("ride", "stay", "follow", "name", "scale"));
                     }
                     if (sender.hasPermission("radiantengine.admin")) {
                         actions.add("assign");
@@ -1225,6 +1362,12 @@ public final class RadiantCommand implements TabExecutor {
                 Player self = sender instanceof Player p ? p : null;
                 if (args.length == 3 && (action.equals("summon") || action.equals("equip") || action.equals("ride")) && self != null) {
                     return filter(pet ? plugin.getPetManager().available(self) : plugin.getCosmeticManager().available(self), args[2]);
+                }
+                if (pet && args.length == 3 && action.equals("scale")) {
+                    return filter(List.of("0.5", "0.75", "1", "1.25", "1.5", "2", "reset"), args[2]);
+                }
+                if (pet && args.length == 3 && action.equals("name")) {
+                    return filter(List.of("reset"), args[2]);
                 }
                 if (args.length == 3 && action.equals("unequip") && self != null) {
                     List<String> worn = new ArrayList<>(plugin.getCosmeticManager().getEquipped(self));
@@ -1245,6 +1388,21 @@ public final class RadiantCommand implements TabExecutor {
                     List<String> ids = new ArrayList<>(pet ? plugin.getPetManager().definedIds() : plugin.getCosmeticManager().definedIds());
                     ids.addAll(models);
                     return filter(new ArrayList<>(new java.util.LinkedHashSet<>(ids)), args[args.length - 1]);
+                }
+                return Collections.emptyList();
+            }
+            case "emote" -> {
+                if (args.length == 2) {
+                    List<String> ids = new ArrayList<>(List.of("stop", "list"));
+                    if (sender instanceof Player p) {
+                        plugin.getEmoteManager().available(p).forEach(d -> ids.add(d.id()));
+                    } else {
+                        plugin.getEmoteManager().all().forEach(d -> ids.add(d.id()));
+                    }
+                    return filter(ids, args[1]);
+                }
+                if (args.length == 3 && sender.hasPermission("radiantengine.emote.others")) {
+                    return filter(onlineNames(), args[2]);
                 }
                 return Collections.emptyList();
             }

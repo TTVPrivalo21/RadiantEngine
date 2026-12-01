@@ -8,6 +8,7 @@ import dev.privalo.radiantengine.gui.CollectionMenu;
 import dev.privalo.radiantengine.model.ActiveRig;
 import dev.privalo.radiantengine.text.Lang;
 import dev.privalo.radiantengine.util.EntityCompat;
+import dev.privalo.radiantengine.util.MathUtil;
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
@@ -22,9 +23,11 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.inventory.ClickType;
+import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerRespawnEvent;
+import org.bukkit.event.player.PlayerTeleportEvent;
 import org.bukkit.inventory.ItemFlag;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
@@ -59,6 +62,13 @@ public final class CosmeticManager implements Listener, CollectionMenu.Source {
         private final Entity anchor;
         private final LoopAnimator animator = new LoopAnimator(0.2);
         private final double phase;
+        /** Smoothed pose adjustment (eased every tick so posture changes never snap). */
+        private double tilt;
+        private double right;
+        private double up;
+        private double forward;
+        private float yaw = Float.NaN;
+        private boolean hiddenFromOwner;
 
         Worn(CosmeticDefinition definition, ActiveRig rig, Entity anchor, double phase) {
             this.definition = definition;
@@ -80,14 +90,18 @@ public final class CosmeticManager implements Listener, CollectionMenu.Source {
         }
     }
 
-    /** Per-player movement tracking. */
+    /** Per-player movement tracking and the estimated body yaw. */
     private static final class Tracker {
         double lastX = Double.NaN;
         double lastY;
         double lastZ;
+        double dx;
+        double dz;
         double speed;
         double vertical;
         long ticks;
+        float bodyYaw = Float.NaN;
+        float headYaw = Float.NaN;
         final Map<String, Worn> worn = new LinkedHashMap<>();
     }
 
@@ -104,11 +118,16 @@ public final class CosmeticManager implements Listener, CollectionMenu.Source {
     private int maxEquipped;
     private boolean hideWhileDisguised;
     private boolean hideWhenInvisible;
+    private boolean hideWhileEmoting;
+    private boolean persist;
+    private double smoothing;
     private String animIdle;
     private String animWalk;
     private String animSprint;
     private String animJump;
     private String animFly;
+    private String animSwim;
+    private String animSneak;
 
     public CosmeticManager(RadiantEngine plugin) {
         this.plugin = plugin;
@@ -133,11 +152,16 @@ public final class CosmeticManager implements Listener, CollectionMenu.Source {
         maxEquipped = Math.max(1, c.getInt("cosmetics.max-equipped", 4));
         hideWhileDisguised = c.getBoolean("cosmetics.hide-while-disguised", true);
         hideWhenInvisible = c.getBoolean("cosmetics.hide-when-invisible", true);
+        hideWhileEmoting = c.getBoolean("cosmetics.hide-while-emoting", true);
+        persist = c.getBoolean("cosmetics.persist", true);
+        smoothing = Math.max(0.05, Math.min(1.0, c.getDouble("cosmetics.smoothing", 0.35)));
         animIdle = c.getString("cosmetics.animations.idle", "idle");
         animWalk = c.getString("cosmetics.animations.walk", "walk");
         animSprint = c.getString("cosmetics.animations.sprint", "sprint");
         animJump = c.getString("cosmetics.animations.jump", "jump");
         animFly = c.getString("cosmetics.animations.fly", "fly");
+        animSwim = c.getString("cosmetics.animations.swim", "swim");
+        animSneak = c.getString("cosmetics.animations.sneak", "sneak");
 
         YamlConfiguration yaml = YamlConfiguration.loadConfiguration(file);
         definitions.clear();
@@ -192,7 +216,7 @@ public final class CosmeticManager implements Listener, CollectionMenu.Source {
         yaml.set("equipped", null);
         ConfigurationSection eq = yaml.createSection("equipped");
         equipped.forEach((k, v) -> {
-            if (!v.isEmpty()) {
+            if (persist && !v.isEmpty()) {
                 eq.set(k.toString(), new ArrayList<>(v));
             }
         });
@@ -388,9 +412,6 @@ public final class CosmeticManager implements Listener, CollectionMenu.Source {
         }
         rig.setScale(def.scale() * plugin.getBedrock().cosmeticScale(owner));
         rig.getStateController().setEnabled(false);
-        if (def.hiddenFromOwner()) {
-            rig.hideFrom(owner);
-        }
         int orbitIndex = 0;
         for (Worn w : t.worn.values()) {
             if (w.definition.anchor() == CosmeticDefinition.Anchor.ORBIT) {
@@ -398,10 +419,15 @@ public final class CosmeticManager implements Listener, CollectionMenu.Source {
             }
         }
         Worn worn = new Worn(def, rig, rig.getOwner().getBase(), orbitIndex * 137.5);
+        if (def.hiddenFromOwner()) {
+            rig.hideFrom(owner);
+            worn.hiddenFromOwner = true;
+        }
         worn.animator.setLoop(rig, animIdle);
         t.worn.put(def.id(), worn);
         anchors.put(worn.anchor.getUniqueId(), owner.getUniqueId());
-        position(owner, t, worn);
+        CosmeticPose pose = CosmeticPose.of(owner);
+        position(owner, t, worn, pose, def.pose(pose), true);
         return true;
     }
 
@@ -436,19 +462,23 @@ public final class CosmeticManager implements Listener, CollectionMenu.Source {
             }
             Location loc = owner.getLocation();
             if (!Double.isNaN(t.lastX)) {
-                double dx = loc.getX() - t.lastX;
-                double dz = loc.getZ() - t.lastZ;
-                t.speed = Math.sqrt(dx * dx + dz * dz);
+                t.dx = loc.getX() - t.lastX;
+                t.dz = loc.getZ() - t.lastZ;
+                t.speed = Math.sqrt(t.dx * t.dx + t.dz * t.dz);
                 t.vertical = loc.getY() - t.lastY;
             }
             t.lastX = loc.getX();
             t.lastY = loc.getY();
             t.lastZ = loc.getZ();
             t.ticks++;
+            CosmeticPose pose = CosmeticPose.of(owner);
+            updateYaw(owner, t, pose);
+            boolean emoting = plugin.getEmoteManager() != null && plugin.getEmoteManager().isHumanoidEmote(owner);
+            boolean disguised = plugin.getDisguiseManager().isDisguised(owner);
             boolean hidden = owner.isDead() || owner.getGameMode() == GameMode.SPECTATOR
-                    || (hideWhileDisguised && plugin.getDisguiseManager().isDisguised(owner))
-                    || (hideWhenInvisible && owner.hasPotionEffect(PotionEffectType.INVISIBILITY)
-                    && !plugin.getDisguiseManager().isDisguised(owner));
+                    || (hideWhileDisguised && disguised)
+                    || (hideWhileEmoting && emoting)
+                    || (hideWhenInvisible && !disguised && !emoting && owner.hasPotionEffect(PotionEffectType.INVISIBILITY));
             for (Map.Entry<String, Worn> w : new ArrayList<>(t.worn.entrySet())) {
                 Worn worn = w.getValue();
                 if (!worn.anchor.isValid()) {
@@ -460,29 +490,104 @@ public final class CosmeticManager implements Listener, CollectionMenu.Source {
                     }
                     continue;
                 }
-                worn.rig.setHidden(hidden);
-                position(owner, t, worn);
+                CosmeticPose.Adjust adjust = worn.definition.pose(pose);
+                worn.rig.setHidden(hidden || adjust.hide());
+                updateOwnerView(owner, worn, adjust);
+                position(owner, t, worn, pose, adjust, false);
                 animate(owner, t, worn);
             }
         }
     }
 
-    private void position(Player owner, Tracker t, Worn worn) {
+    /**
+     * Estimated body yaw, smoothed: while walking the body turns towards the movement direction (walking backwards
+     * keeps facing forward); while standing it only turns when the head is more than 50 degrees away, like the
+     * vanilla body. This removes the vibration of back cosmetics when the camera moves.
+     */
+    private void updateYaw(Player owner, Tracker t, CosmeticPose pose) {
+        float head = owner.getLocation().getYaw();
+        if (Float.isNaN(t.bodyYaw)) {
+            t.bodyYaw = EntityCompat.bodyYaw(owner);
+            t.headYaw = head;
+            return;
+        }
+        float target;
+        if (pose.isHorizontal()) {
+            target = head;
+        } else if (owner.isInsideVehicle()) {
+            target = EntityCompat.bodyYaw(owner);
+        } else if (t.speed > 0.03) {
+            float moveYaw = (float) Math.toDegrees(Math.atan2(-t.dx, t.dz));
+            if (Math.abs(MathUtil.wrapDegrees(moveYaw - head)) > 100f) {
+                moveYaw += 180f;
+            }
+            float rel = MathUtil.clamp(MathUtil.wrapDegrees(moveYaw - head), -75f, 75f);
+            target = head + rel;
+        } else {
+            float rel = MathUtil.wrapDegrees(head - t.bodyYaw);
+            target = Math.abs(rel) > 50f ? head - Math.signum(rel) * 50f : t.bodyYaw;
+        }
+        t.bodyYaw = smoothYaw(t.bodyYaw, target, smoothing, 30f);
+        t.headYaw = smoothYaw(t.headYaw, head, Math.min(1.0, smoothing * 2.0), 60f);
+    }
+
+    private static float smoothYaw(float current, float target, double factor, float maxStep) {
+        float delta = MathUtil.wrapDegrees(target - current);
+        if (Math.abs(delta) < 0.4f) {
+            return current;
+        }
+        float step = (float) (delta * factor);
+        return MathUtil.wrapDegrees(current + Math.max(-maxStep, Math.min(maxStep, step)));
+    }
+
+    /** Hides the cosmetic from its owner in poses where it would cover the first person camera. */
+    private void updateOwnerView(Player owner, Worn worn, CosmeticPose.Adjust adjust) {
+        CosmeticDefinition def = worn.definition;
+        boolean hide = switch (def.selfView()) {
+            case VISIBLE -> false;
+            case HIDDEN -> true;
+            case AUTO -> def.hiddenFromOwner() || adjust.hideOwner();
+        };
+        if (hide != worn.hiddenFromOwner) {
+            worn.hiddenFromOwner = hide;
+            if (hide) {
+                worn.rig.hideFrom(owner);
+            } else {
+                worn.rig.showTo(owner);
+            }
+        }
+    }
+
+    private void position(Player owner, Tracker t, Worn worn, CosmeticPose pose, CosmeticPose.Adjust adjust, boolean snap) {
         CosmeticDefinition def = worn.definition;
         Location feet = owner.getLocation();
-        float bodyYaw = EntityCompat.bodyYaw(owner);
-        boolean horizontal = owner.isGliding() || owner.isSwimming();
         double bedrockY = plugin.getBedrock().cosmeticOffsetY(owner);
+        float pitch = feet.getPitch();
+
+        // target adjustment for the posture: the tilt rotates around the pivot height instead of the feet
+        double tilt = adjust.tilt();
+        if (adjust.followPitch() && pose.isHorizontal()) {
+            tilt += MathUtil.clamp(pitch, -80f, 80f);
+        } else if (def.anchor() == CosmeticDefinition.Anchor.HEAD && def.followPitch() && !pose.isHorizontal()) {
+            tilt += MathUtil.clamp(pitch, -80f, 80f);
+        }
+        tilt = Math.max(-90, Math.min(180, tilt));
+        double rad = Math.toRadians(tilt);
+        double targetRight = adjust.right();
+        double targetUp = adjust.pivot() * (1 - Math.cos(rad)) + adjust.drop() + adjust.up();
+        double targetForward = -adjust.pivot() * Math.sin(rad) + adjust.forward();
+        double k = snap ? 1.0 : smoothing;
+        worn.tilt += (tilt - worn.tilt) * k;
+        worn.right += (targetRight - worn.right) * k;
+        worn.up += (targetUp - worn.up) * k;
+        worn.forward += (targetForward - worn.forward) * k;
+
         Location target;
         float yaw;
-        float tilt = 0f;
         switch (def.anchor()) {
             case HEAD -> {
                 target = owner.getEyeLocation();
-                yaw = feet.getYaw();
-                if (def.followPitch()) {
-                    tilt = feet.getPitch();
-                }
+                yaw = Float.isNaN(t.headYaw) ? feet.getYaw() : t.headYaw;
             }
             case ORBIT -> {
                 double angle = Math.toRadians(worn.phase + t.ticks * def.speed() / 20.0);
@@ -494,30 +599,33 @@ public final class CosmeticManager implements Listener, CollectionMenu.Source {
             }
             default -> {
                 target = feet.clone();
-                yaw = bodyYaw;
-                if (horizontal) {
-                    tilt = 80f;
-                    target.add(0, 0.3, 0);
-                } else if (owner.isSneaking()) {
-                    tilt = 20f;
-                    target.add(0, -0.1, 0);
-                }
+                yaw = Float.isNaN(t.bodyYaw) ? EntityCompat.bodyYaw(owner) : t.bodyYaw;
             }
         }
-        double rad = Math.toRadians(yaw);
-        double fx = -Math.sin(rad);
-        double fz = Math.cos(rad);
-        double rx = -Math.cos(rad);
-        double rz = -Math.sin(rad);
         if (def.anchor() != CosmeticDefinition.Anchor.ORBIT) {
-            target.add(rx * def.right() + fx * def.forward(), def.up(), rz * def.right() + fz * def.forward());
+            // final light smoothing of the anchor yaw: removes one-tick jitter when the camera turns
+            worn.yaw = Float.isNaN(worn.yaw) || snap ? yaw : smoothYaw(worn.yaw, yaw, 0.6, 45f);
+            yaw = worn.yaw;
+        }
+        double yawRad = Math.toRadians(yaw);
+        double fx = -Math.sin(yawRad);
+        double fz = Math.cos(yawRad);
+        double rx = -Math.cos(yawRad);
+        double rz = -Math.sin(yawRad);
+        if (def.anchor() != CosmeticDefinition.Anchor.ORBIT) {
+            double right = worn.right + def.right();
+            double forward = worn.forward + def.forward();
+            target.add(rx * right + fx * forward, def.up() + worn.up, rz * right + fz * forward);
         } else {
-            target.add(0, def.up(), 0);
+            target.add(0, def.up() + worn.up, 0);
         }
         target.add(0, bedrockY, 0);
         target.setYaw(yaw);
         target.setPitch(0f);
-        worn.rig.setRootTilt(tilt);
+        worn.rig.setRootTilt((float) worn.tilt);
+        if (worn.anchor.getWorld() != target.getWorld()) {
+            return;
+        }
         worn.anchor.teleport(target);
     }
 
@@ -526,12 +634,16 @@ public final class CosmeticManager implements Listener, CollectionMenu.Source {
         ActiveRig rig = worn.rig;
         if (owner.isGliding() || owner.isFlying()) {
             worn.animator.setLoop(rig, animFly, moving ? animWalk : animIdle, animIdle);
+        } else if (owner.isSwimming()) {
+            worn.animator.setLoop(rig, animSwim, animFly, moving ? animWalk : animIdle, animIdle);
         } else if (!owner.isOnGround() && t.vertical > 0.08) {
             worn.animator.setLoop(rig, animJump, animWalk, animIdle);
         } else if (moving && owner.isSprinting()) {
             worn.animator.setLoop(rig, animSprint, animWalk, animIdle);
         } else if (moving) {
             worn.animator.setLoop(rig, animWalk, animIdle);
+        } else if (owner.isSneaking()) {
+            worn.animator.setLoop(rig, animSneak, animIdle);
         } else {
             worn.animator.setLoop(rig, animIdle);
         }
@@ -551,7 +663,11 @@ public final class CosmeticManager implements Listener, CollectionMenu.Source {
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onQuit(PlayerQuitEvent event) {
-        despawnAll(event.getPlayer().getUniqueId());
+        UUID id = event.getPlayer().getUniqueId();
+        despawnAll(id);
+        if (!persist && equipped.remove(id) != null) {
+            save();
+        }
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
@@ -567,6 +683,35 @@ public final class CosmeticManager implements Listener, CollectionMenu.Source {
                 restore(player);
             }
         }, 5L);
+    }
+
+    /** Cosmetics are spawned again in the new world (entities are never dragged across worlds). */
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onWorldChange(PlayerChangedWorldEvent event) {
+        respawnLater(event.getPlayer(), 5L);
+    }
+
+    /** Long teleports respawn the cosmetics at the destination instead of interpolating across the map. */
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onTeleport(PlayerTeleportEvent event) {
+        if (event.getTo() == null || event.getFrom().getWorld() != event.getTo().getWorld()) {
+            return;
+        }
+        if (event.getFrom().distanceSquared(event.getTo()) > 32 * 32) {
+            respawnLater(event.getPlayer(), 2L);
+        }
+    }
+
+    private void respawnLater(Player player, long delay) {
+        if (!trackers.containsKey(player.getUniqueId())) {
+            return;
+        }
+        despawnAll(player.getUniqueId());
+        Bukkit.getScheduler().runTaskLater(plugin, () -> {
+            if (player.isOnline()) {
+                restore(player);
+            }
+        }, delay);
     }
 
     // ------------------------------------------------------------------ GUI source

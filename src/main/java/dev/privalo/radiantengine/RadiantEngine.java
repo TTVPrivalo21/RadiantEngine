@@ -4,6 +4,7 @@ import dev.privalo.radiantengine.animation.runtime.ScriptRunner;
 import dev.privalo.radiantengine.api.RadiantAPI;
 import dev.privalo.radiantengine.bedrock.BedrockSupport;
 import dev.privalo.radiantengine.cosmetic.CosmeticManager;
+import dev.privalo.radiantengine.emote.EmoteManager;
 import dev.privalo.radiantengine.pet.PetManager;
 import dev.privalo.radiantengine.api.event.BlueprintLoadEvent;
 import dev.privalo.radiantengine.command.RadiantCommand;
@@ -66,6 +67,7 @@ public final class RadiantEngine extends JavaPlugin {
     private BedrockSupport bedrock;
     private PetManager petManager;
     private CosmeticManager cosmeticManager;
+    private EmoteManager emoteManager;
     private UpdateChecker updateChecker;
     private volatile boolean reloading;
     private volatile boolean guiTextureReady;
@@ -100,6 +102,7 @@ public final class RadiantEngine extends JavaPlugin {
         bedrock.reload(getConfig());
         this.petManager = new PetManager(this);
         this.cosmeticManager = new CosmeticManager(this);
+        this.emoteManager = new EmoteManager(this);
         RadiantAPI.init(this);
 
         Bukkit.getPluginManager().registerEvents(new EntityListener(this), this);
@@ -119,6 +122,7 @@ public final class RadiantEngine extends JavaPlugin {
         hologramManager.enable();
         petManager.enable();
         cosmeticManager.enable();
+        emoteManager.enable();
         if (Bukkit.getPluginManager().isPluginEnabled("MythicMobs")) {
             try {
                 new MythicHook(this).register();
@@ -152,6 +156,9 @@ public final class RadiantEngine extends JavaPlugin {
     public void onDisable() {
         if (updateChecker != null) {
             updateChecker.shutdown();
+        }
+        if (emoteManager != null) {
+            emoteManager.shutdown();
         }
         if (cosmeticManager != null) {
             cosmeticManager.shutdown();
@@ -191,6 +198,7 @@ public final class RadiantEngine extends JavaPlugin {
         mountManager.reload();
         petManager.reload();
         cosmeticManager.reload();
+        emoteManager.reload();
         rigManager.refreshItemsAll();
     }
 
@@ -248,6 +256,7 @@ public final class RadiantEngine extends JavaPlugin {
             boolean firstLoad = registry.all().isEmpty();
             registry.replace(output.blueprints());
             itemResolver.setBranding(output.brandingCustomModelData(), output.brandingModel());
+            itemResolver.setSkinCube(output.skinCubeCustomModelData(), output.skinCubeModel());
             guiTextureReady = output.guiTexture();
             itemResolver.clearCache();
             if (mode == ReloadMode.MODELS || firstLoad) {
@@ -367,6 +376,10 @@ public final class RadiantEngine extends JavaPlugin {
 
     public CosmeticManager getCosmeticManager() {
         return cosmeticManager;
+    }
+
+    public EmoteManager getEmoteManager() {
+        return emoteManager;
     }
 
     public UpdateChecker getUpdateChecker() {

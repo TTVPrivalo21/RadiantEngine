@@ -160,6 +160,28 @@ pets:
   # Si se aleja mas, se teletransporta junto al dueño
   teleport-distance: 24
   hide-while-disguised: false
+  # Ocultar la mascota mientras el dueño esta en combate (pega o recibe daño de una entidad)
+  hide-in-combat: false
+  combat-seconds: 6
+  # Guardar la mascota equipada al salir del servidor (false = se retira al desconectarse)
+  persist: true
+  # La mascota recorre el camino del dueño (rodea esquinas en lugar de atravesar paredes)
+  follow-trail: true
+  # Suavizado de la velocidad (0.05 = muy suave, 1 = instantaneo)
+  acceleration: 0.25
+  # Altura sobre el suelo de las mascotas HOVER (movement: HOVER en pets.yml)
+  hover-height: 0.5
+  # Con /radiant pet stay, si el dueño se aleja mas de esto la mascota vuelve a seguirle
+  stay-max-distance: 64
+  # Nombre flotante sobre la mascota (/radiant pet name, o "name" en pets.yml). Los modelos con huesos tag_ usan esos huesos
+  name-tag:
+    enabled: true
+    offset: 0.35
+    max-length: 24
+  # Limites de /radiant pet scale (multiplica la escala de pets.yml)
+  player-scale:
+    min: 0.5
+    max: 2.0
   # Mascotas como vehiculo (pets.yml: rideable: true y mount-profile opcional)
   ride:
     # Valor de 'rideable' para mascotas sin definicion en pets.yml
@@ -172,6 +194,8 @@ pets:
   animations:
     idle: idle
     walk: walk
+    # run: al alejarse rapido o si el dueño corre (si no existe se usa sprint y luego walk)
+    run: run
     sprint: sprint
     jump: jump
     fly: fly
@@ -186,12 +210,61 @@ cosmetics:
   max-equipped: 4
   hide-while-disguised: true
   hide-when-invisible: true
+  # Ocultar los cosmeticos mientras el jugador hace un emote sin modelo
+  hide-while-emoting: true
+  # Guardar los cosmeticos equipados al salir del servidor (false = se retiran al desconectarse)
+  persist: true
+  # Suavizado de rotacion y cambios de postura (0.05 = muy suave, 1 = sin suavizado)
+  smoothing: 0.35
   animations:
     idle: idle
     walk: walk
     sprint: sprint
     jump: jump
     fly: fly
+    swim: swim
+    sneak: sneak
+
+emotes:
+  # Emotes para todos los jugadores (emotes.yml). Sin modelo se usa un cuerpo humanoide temporal con su skin.
+  enabled: true
+  # Como se oculta el cuerpo real durante el emote humanoide:
+  #   HIDE         = oculto a los demas jugadores (armadura, items y nombre incluidos). No toca efectos ni inventario.
+  #   INVISIBILITY = efecto de invisibilidad (se restaura la invisibilidad que tuviera antes). Los mobs le ignoran.
+  #   BOTH         = ambos
+  hide-mode: HIDE
+  # El propio jugador ve su cuerpo de emote en tercera persona (la cabeza nunca, para no tapar la camara)
+  self-view: true
+  # Descarga la skin (textures.minecraft.net) para colorear torso, brazos y piernas. Sin ella: colores por defecto
+  fetch-skin-colors: true
+  # Con disfraz (/radiant disguise) se reproduce la animacion del modelo; false = no permitir emotes con disfraz
+  allow-while-disguised: true
+  # Cada cuantos ticks se envia la pose (1-5) y duracion de la interpolacion nativa entre poses
+  update-interval: 2
+  interpolation-ticks: 2
+  # Distancia que el jugador puede moverse antes de cancelar un emote con cancel-on.move
+  move-tolerance: 0.25
+  # Distancia de vision de las piezas (multiplicador de la distancia de entidades)
+  view-range: 1.0
+  humanoid:
+    scale: 1.0
+    head-scale: 1.0
+    # Ajustes de la cabeza (item de cabeza de jugador). Si la cara saliera al reves, usa head-yaw-offset: 180
+    head-y-offset: 0.25
+    head-yaw-offset: 0
+    # Colores usados hasta descargar la skin (o en modo offline)
+    fallback-colors:
+      shirt: "#00AFAF"
+      skin: "#C98E6B"
+      pants: "#3C3CA8"
+      shoes: "#4B4B4B"
+  # Acciones que cancelan un emote si emotes.yml no indica otra cosa
+  default-cancel:
+    move: true
+    jump: true
+    sneak: true
+    damage: true
+    item-change: false
 
 bedrock:
   # Soporte Geyser/Floodgate (deteccion por reflexion, no requiere dependencias)
@@ -386,7 +459,7 @@ messages:
   holo-use-remove: "<red>Eso es un holograma; usa <white>/{label} holo remove <id></white>."
   admin-only: "<red>Necesitas el permiso <white>radiantengine.admin</white>."
   remove-managed: "<red>Esa entidad pertenece a una mascota, un cosmetico o un holograma."
-  pet-usage: "<red>Uso: /{label} pet <gui|summon <mascota>|ride [mascota]|dismiss|list|assign <jugadores> <mascota>|unassign <jugadores> <mascota>>"
+  pet-usage: "<red>Uso: /{label} pet <gui|summon <mascota>|ride [mascota]|dismiss|list|stay|follow|name <nombre>|scale <valor>|assign <jugadores> <mascota>|unassign <jugadores> <mascota>>"
   pet-summoned: "Tu mascota <aqua>{pet}</aqua> te acompaña."
   pet-dismissed: "Mascota guardada."
   pet-none: "<red>No tienes ninguna mascota invocada."
@@ -417,6 +490,29 @@ messages:
   cosmetic-list: "Cosmeticos disponibles: <light_purple>{cosmetics}"
   cosmetic-gui-title: "<dark_gray>Cosmeticos</dark_gray> <gray>({page}/{pages})</gray>"
   cosmetic-gui-title-textured: "<white>Cosmeticos</white> <dark_gray>»</dark_gray> <light_purple>{page}</light_purple><gray>/</gray><light_purple>{pages}</light_purple>"
+  # ── Emotes ──
+  emote-usage: "<red>Uso: /{label} emote <emote|stop|list> [jugador]"
+  emote-started: "Emote {emote}<gray>. <dark_gray>(/{label} emote stop para parar)"
+  emote-forced: "Emote {emote} <gray>reproducido en <white>{player}</white>."
+  emote-stopped: "Emote detenido."
+  emote-none: "<red>No estas haciendo ningun emote."
+  emote-cancelled: "<gray>Emote {emote} <gray>cancelado."
+  emote-unknown: "<red>Emote desconocido: <white>{emote}</white>. <gray>Usa /{label} emotes"
+  emote-no-permission: "<red>No tienes permiso para el emote {emote}<red>."
+  emote-not-now: "<red>Ahora no puedes hacer un emote (montado, nadando, planeando, durmiendo o en espectador)."
+  emote-no-animation: "<red>Tu modelo no tiene la animacion del emote {emote}<red>."
+  emote-disabled: "<red>Los emotes estan desactivados."
+  emote-list-header: "Emotes disponibles (<white>{count}</white>) <dark_gray>- click para usarlos:"
+  emote-list-entry: "<click:run_command:'/{label} emote {id}'><hover:show_text:'<gray>/{label} emote {id}'>{name}</hover></click>"
+  emote-list-empty: "<red>No tienes emotes disponibles."
+  # ── Mascotas (opciones) ──
+  pet-name-usage: "<red>Uso: /{label} pet name <nombre...|reset>"
+  pet-name-set: "Tu mascota ahora se llama <white>{name}</white>."
+  pet-name-reset: "Nombre de la mascota restablecido."
+  pet-scale-current: "Escala de tu mascota: <aqua>{scale}</aqua> <gray>(permitido: {min} - {max}, 'reset' = 1)"
+  pet-scale-set: "Escala de tu mascota: <aqua>{scale}</aqua>."
+  pet-stay: "Tu mascota se queda quieta aqui. <gray>(/radiant pet follow para que te siga)"
+  pet-follow: "Tu mascota vuelve a seguirte."
   menu-undisguised: "Disfraz eliminado."
   menu-not-disguised: "<red>No estas disfrazado."
   menu-cleared: "Eliminados <white>{count}</white> modelos cercanos."
@@ -451,7 +547,10 @@ messages:
     - "<yellow>/{label} holo command <id> <comando...|none></yellow> <dark_gray>-</dark_gray> <gray>comando al hacer clic ('console:' para consola)"
     - "<yellow>/{label} holo mode <id> <spin|billboard|static></yellow> <dark_gray>-</dark_gray> <gray>modo de rotacion"
     - "<yellow>/{label} pet <gui|summon|ride|dismiss|list></yellow> <dark_gray>-</dark_gray> <gray>mascotas 3D"
+    - "<yellow>/{label} pet <stay|follow|name <nombre>|scale <valor>></yellow> <dark_gray>-</dark_gray> <gray>opciones de tu mascota"
     - "<yellow>/{label} pet <assign|unassign> <jugador1,jugador2> <mascota></yellow> <dark_gray>-</dark_gray> <gray>asignaciones de mascotas"
     - "<yellow>/{label} cosmetic <gui|equip|unequip|list></yellow> <dark_gray>-</dark_gray> <gray>cosmeticos 3D"
     - "<yellow>/{label} cosmetic <assign|unassign> <jugador1,jugador2> <cosmetico></yellow> <dark_gray>-</dark_gray> <gray>asignaciones de cosmeticos"
+    - "<yellow>/{label} emote <emote|stop> [jugador]</yellow> <dark_gray>-</dark_gray> <gray>emotes (con o sin modelo)"
+    - "<yellow>/{label} emotes</yellow> <dark_gray>-</dark_gray> <gray>lista de emotes clickeable"
     - "<yellow>/{label} gui</yellow> <dark_gray>-</dark_gray> <gray>menu de modelos"

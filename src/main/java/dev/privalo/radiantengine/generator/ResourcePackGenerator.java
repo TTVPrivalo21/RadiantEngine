@@ -43,12 +43,16 @@ public final class ResourcePackGenerator {
      */
     public record Output(Map<String, RigBlueprint> blueprints, List<String> log, int bones, boolean oraxenExported,
                          boolean oraxenChanged, int brandingCustomModelData, String brandingModel, boolean guiTexture,
-                         List<String> guiReport, String zipSha1, long zipSize) {
+                         List<String> guiReport, String zipSha1, long zipSize, int skinCubeCustomModelData,
+                         String skinCubeModel) {
     }
 
     /** Pseudo model \/ bone of the custom logo item. */
     public static final String BRANDING_MODEL = "__radiant";
     public static final String BRANDING_BONE = "logo";
+
+    /** Pseudo bone of the tintable cube used by the skin-colored emote rig. */
+    public static final String SKIN_CUBE_BONE = "skin_cube";
 
     /** Pseudo bone name used for the whole-model icon. */
     public static final String ICON = "__icon";
@@ -96,6 +100,8 @@ public final class ResourcePackGenerator {
         }
         int brandingCmd = logoItemTexture == null ? -1 : cmd.get(BRANDING_MODEL, BRANDING_BONE);
         String brandingModel = ns + ":radiant/branding/" + BRANDING_BONE;
+        int skinCubeCmd = cmd.get(BRANDING_MODEL, SKIN_CUBE_BONE);
+        String skinCubeModel = ns + ":radiant/emote/" + SKIN_CUBE_BONE;
 
         List<File> files = FileUtil.listRecursively(blueprintFolder, BlockbenchParser::isBlockbenchFile);
         Map<RigBlueprint, Map<BoneBlueprint, JsonObject>> generated = new LinkedHashMap<>();
@@ -111,7 +117,8 @@ public final class ResourcePackGenerator {
             try {
                 result = new BlockbenchParser().parse(file);
             } catch (Exception e) {
-                log.add("ERROR [" + id + "] No se pudo leer " + file.getName() + ": " + e);
+                log.add("ERROR [" + id + "] No se pudo leer " + file.getName() + ": "
+                        + (e instanceof java.io.IOException && e.getMessage() != null ? e.getMessage() : e.toString()));
                 continue;
             }
             RigBlueprint bp = result.blueprint();
@@ -154,8 +161,10 @@ public final class ResourcePackGenerator {
         String zipSha1 = null;
         long zipSize = 0;
         try {
-            packResult = writePack(settings, generated, icons, branding, logoItemTexture, brandingCmd, brandingModel, log);
+            packResult = writePack(settings, generated, icons, branding, logoItemTexture, brandingCmd, brandingModel,
+                    skinCubeCmd, skinCubeModel, log);
             brandingCmd = packResult.brandingCmd();
+            skinCubeCmd = packResult.skinCubeCmd();
             if (settings.createZip) {
                 FileUtil.zipDirectory(packFolder, zipFile);
                 zipSha1 = FileUtil.sha1(zipFile);
@@ -179,7 +188,7 @@ public final class ResourcePackGenerator {
         boolean changed = false;
         if (oraxenFolder != null && settings.oraxenEnabled) {
             try {
-                changed = new OraxenExporter(oraxenFolder, packFolder, settings).export(generated.keySet(), brandingCmd, brandingModel,
+                changed = new OraxenExporter(oraxenFolder, packFolder, settings).export(generated.keySet(), brandingCmd, brandingModel, skinCubeCmd, skinCubeModel,
                         settings.brandingOraxenPackIcon ? customPackIcon(branding, log) : null);
                 exported = true;
                 log.add("INFO Modelos exportados a Oraxen (" + (changed ? "con cambios" : "sin cambios") + ").");
@@ -188,11 +197,12 @@ public final class ResourcePackGenerator {
             }
         }
         return new Output(blueprints, log, boneCount, exported, changed, brandingCmd, brandingModel,
-                packResult != null && packResult.guiTexture(), packResult == null ? List.of() : packResult.report(), zipSha1, zipSize);
+                packResult != null && packResult.guiTexture(), packResult == null ? List.of() : packResult.report(), zipSha1, zipSize,
+                packResult == null ? -1 : skinCubeCmd, skinCubeModel);
     }
 
     /** Result of writing the pack: what the GUI may use and a report of GUI/icon files. */
-    private record PackResult(boolean guiTexture, int brandingCmd, List<String> report) {
+    private record PackResult(boolean guiTexture, int brandingCmd, List<String> report, int skinCubeCmd) {
     }
 
     /** A model that gets a CustomModelData; {@code invalidate} clears it when validation fails. */
@@ -201,7 +211,8 @@ public final class ResourcePackGenerator {
 
     private PackResult writePack(Settings settings, Map<RigBlueprint, Map<BoneBlueprint, JsonObject>> generated,
                                  Map<RigBlueprint, JsonObject> icons, Branding branding, byte[] logoItemTexture,
-                                 int brandingCmd, String brandingModel, List<String> log) throws IOException {
+                                 int brandingCmd, String brandingModel, int skinCubeCmd,
+                                 String skinCubeModel, List<String> log) throws IOException {
         String ns = settings.namespace;
         String base = settings.baseItem.getKey().getKey();
         FileUtil.deleteRecursively(new File(packFolder, "assets/" + ns));
@@ -250,6 +261,16 @@ public final class ResourcePackGenerator {
                     GSON.toJson(logoModel));
             logoCmd[0] = brandingCmd;
             candidates.add(new ModelEntry(brandingCmd, brandingModel, "logo", () -> logoCmd[0] = -1));
+        }
+
+        int[] skinCmd = {-1};
+        if (skinCubeCmd > 0) {
+            // White cube tinted with the dye color: body parts of the skin-colored emote rig
+            FileUtil.writeBytes(new File(packFolder, "assets/" + ns + "/textures/item/radiant/emote/" + SKIN_CUBE_BONE + ".png"), whiteTexture());
+            FileUtil.writeString(new File(packFolder, "assets/" + ns + "/models/radiant/emote/" + SKIN_CUBE_BONE + ".json"),
+                    GSON.toJson(skinCubeModelJson(ns + ":item/radiant/emote/" + SKIN_CUBE_BONE)));
+            skinCmd[0] = skinCubeCmd;
+            candidates.add(new ModelEntry(skinCubeCmd, skinCubeModel, "emote", () -> skinCmd[0] = -1));
         }
 
         // Validate before any CustomModelData / item model is used, so nothing points to a missing file.
@@ -337,7 +358,58 @@ public final class ResourcePackGenerator {
         mcmeta.add("pack", pack);
         FileUtil.writeString(new File(packFolder, "pack.mcmeta"), PRETTY.toJson(mcmeta));
         FileUtil.writeBytes(new File(packFolder, "pack.png"), packIcon(branding, null));
-        return new PackResult(guiTexture, logoCmd[0], report);
+        report.add("emotes (cubo de piel) -> " + (skinCmd[0] > 0 ? "cmd " + skinCmd[0] : "no disponible"));
+        return new PackResult(guiTexture, logoCmd[0], report, skinCmd[0]);
+    }
+
+    /** 16x16 opaque white texture. */
+    private static byte[] whiteTexture() throws IOException {
+        java.awt.image.BufferedImage image = new java.awt.image.BufferedImage(16, 16, java.awt.image.BufferedImage.TYPE_INT_ARGB);
+        for (int x = 0; x < 16; x++) {
+            for (int y = 0; y < 16; y++) {
+                image.setRGB(x, y, 0xFFFFFFFF);
+            }
+        }
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(image, "png", out);
+        return out.toByteArray();
+    }
+
+    /** Unit cube (centered by the ItemDisplay) whose six faces are tinted with the dye color. */
+    private static JsonObject skinCubeModelJson(String texture) {
+        JsonObject textures = new JsonObject();
+        textures.addProperty("0", texture);
+        textures.addProperty("particle", texture);
+        JsonObject faces = new JsonObject();
+        for (String face : new String[]{"north", "south", "east", "west", "up", "down"}) {
+            JsonObject f = new JsonObject();
+            JsonArray uv = new JsonArray();
+            uv.add(0);
+            uv.add(0);
+            uv.add(16);
+            uv.add(16);
+            f.add("uv", uv);
+            f.addProperty("texture", "#0");
+            f.addProperty("tintindex", 0);
+            faces.add(face, f);
+        }
+        JsonObject element = new JsonObject();
+        JsonArray from = new JsonArray();
+        JsonArray to = new JsonArray();
+        for (int i = 0; i < 3; i++) {
+            from.add(0);
+            to.add(16);
+        }
+        element.add("from", from);
+        element.add("to", to);
+        element.add("faces", faces);
+        JsonArray elements = new JsonArray();
+        elements.add(element);
+        JsonObject model = new JsonObject();
+        model.addProperty("credit", "Generated by RadiantEngine");
+        model.add("textures", textures);
+        model.add("elements", elements);
+        return model;
     }
 
     /** Modern item definition (assets/&lt;ns&gt;/items/&lt;path&gt;.json) targeted by the item_model component. */

@@ -31,8 +31,9 @@ Models are loaded directly from `.bbmodel` files, preserving their bone hierarch
 - **Player disguises:** Apply models to players, including movement, head tracking, jumping and attacks.
 - **Mounts:** Driver and passenger seats with GROUND, FLYING, SWIMMING and AMPHIBIOUS movement, banking and rideable pets.
 - **3D holograms:** Animated, rotating and player-facing models with text and commands.
-- **3D pets:** Pets that follow their owner with state-based animations, per-user assignments and a GUI.
-- **3D cosmetics:** Back, head and orbit cosmetics synced with the player body, posture and movement.
+- **3D pets:** Trail-following pets (walk, fly or hover) with smooth movement, state animations, custom names, size, stay/follow, per-user assignments and a GUI.
+- **3D cosmetics:** Back, head and orbit cosmetics with posture-aware offsets (sneak, swim, elytra), smoothed rotation and optional persistence.
+- **Emotes:** Emotes for every player, without a model (temporary humanoid rig with the player's skin) or on their disguise model.
 - **Bedrock support:** Floodgate/Geyser detection, generated Bedrock pack and runtime adjustments for Bedrock players.
 - **Nametags:** Custom labels using TextDisplay entities.
 - **Resource pack generation:** Generates model assets, textures, item definitions and pack files automatically.
@@ -105,8 +106,10 @@ Aliases: `/re`, `/rengine`
 | `/radiant npc <id> <model\|remove>` | Assign or remove an NPC model. | `radiantengine.command.npc` |
 | `/radiant npc list` | List registered NPC models. | `radiantengine.command.npc` |
 | `/radiant gui` | Open the model selection menu. | `radiantengine.command.gui` |
-| `/radiant pet <gui\|summon\|ride\|dismiss\|list\|assign\|unassign>` | 3D pets. | `radiantengine.command.pet` |
+| `/radiant pet <gui\|summon\|ride\|dismiss\|stay\|follow\|name\|scale\|list\|assign\|unassign>` | 3D pets. | `radiantengine.command.pet` |
 | `/radiant cosmetic <gui\|equip\|unequip\|list\|assign\|unassign>` | 3D cosmetics. | `radiantengine.command.cosmetic` |
+| `/radiant emote <emote\|stop> [player]` | Play or stop an emote (with or without a model). | `radiantengine.command.emote` |
+| `/radiant emotes` | Clickable list of emotes. | `radiantengine.command.emote` |
 
 Additional permissions:
 
@@ -116,6 +119,9 @@ Additional permissions:
 - `radiantengine.bypass.region` — Bypass region restrictions.
 - `radiantengine.pet.<id>` / `radiantengine.pet.*` — Access to pets.
 - `radiantengine.cosmetic.<id>` / `radiantengine.cosmetic.*` — Access to cosmetics.
+- `radiantengine.emote.<id>` / `radiantengine.emote.*` — Access to emotes (everyone by default).
+- `radiantengine.emote.others` — Play or stop emotes on other players.
+- `radiantengine.pet.rename` / `radiantengine.pet.rename.format` / `radiantengine.pet.scale` — Pet name, colored name and size.
 
 ## Spawning Multiple Models
 
@@ -270,21 +276,78 @@ RadiantAPI.setHologramCommand(
 RadiantAPI.removeHologram("portal_spawn");
 ```
 
+## Emotes
+
+Every player can play emotes with their own skin, with or without a model:
+
+- **Without a model:** RadiantEngine builds a temporary articulated humanoid rig (head, torso, arms and legs). The head
+  is a player head with the real skin; the torso, sleeves, hands, pants and shoes use the colors sampled from the
+  player's skin (base + outer layer). The real body is hidden from the other players with `hideEntity` (armor,
+  effects, inventory and state are never touched) and shown again instantly when the emote ends, is cancelled, or
+  the player dies, changes world, teleports or disconnects. Rig entities are non-persistent, so nothing is left
+  behind after a crash.
+- **With a disguise:** the emote plays the model animation named in `model-animation` (default: the emote id).
+
+Default emotes (`plugins/RadiantEngine/emotes.yml`): `wave`, `dance`, `clap`, `sit`, `victory`, `bow`, `point`, `shrug`.
+
+| Command | Description | Permission |
+|---|---|---|
+| `/radiant emote <emote>` | Play an emote. | `radiantengine.command.emote` + `radiantengine.emote.<id>` (everyone by default) |
+| `/radiant emote stop` | Stop your emote. | `radiantengine.command.emote` |
+| `/radiant emotes` | Clickable list of your emotes. | `radiantengine.command.emote` |
+| `/radiant emote <emote\|stop> <player>` | Play / stop an emote on another player. | `radiantengine.emote.others` |
+
+Each emote decides what cancels it:
+
+```yaml
+emotes:
+  wave:
+    display-name: "<yellow>Wave</yellow>"
+    duration: 40              # ticks
+    loop: false               # loop-start: <tick> repeats only the end part (e.g. "sit")
+    head-look: true           # the head follows the camera
+    model-animation: wave     # animation used when disguised
+    sound: entity.player.levelup
+    cancel-on: { move: true, jump: true, sneak: true, damage: true, item-change: false }
+    keyframes:
+      right_arm:
+        - { t: 0, rot: [0, 0, 0] }
+        - { t: 6, rot: [-10, 0, 155] }   # x forward/up, y towards the body, z outwards
+        - { t: 40, rot: [0, 0, 0], ease: smooth }
+```
+
+Parts: `root` (use `pos` to move the whole body), `body`, `head`, `right_arm`, `left_arm`, `right_leg`, `left_leg`.
+Global options live in `config.yml` under `emotes:` (`hide-mode: HIDE|INVISIBILITY|BOTH`, `self-view`,
+`fetch-skin-colors`, `update-interval`, `interpolation-ticks`, fallback colors and `default-cancel`).
+
+> The limbs are colored from the skin (Minecraft cannot map a player skin onto arbitrary item models without core
+> shaders); the head always shows the real skin. Without the generated resource pack, the limbs fall back to the
+> closest vanilla blocks. If the face ever appears backwards on a custom client, set
+> `emotes.humanoid.head-yaw-offset: 180`.
+
 ## 3D Pets
 
-Pets follow their owner, walking on the terrain or flying next to them, and teleport back when they are more than
-`24` blocks away. Animations switch automatically with the owner's state: `idle`, `walk`, `sprint`, `jump`,
-`owner_attack` and `owner_hurt` (plus `fly` for flying pets). Animation names are configurable in `config.yml`.
+Pets follow their owner along the owner's own path (they go around corners instead of through walls) with eased
+acceleration and smooth turning, adapt to the terrain (steps, slabs, ledges and low ceilings), and teleport next to
+the owner when they get stuck or are more than `24` blocks away. Movement modes:
 
-Pet definitions, per-user assignments and each player's equipped pet are stored in `plugins/RadiantEngine/pets.yml`:
+- `WALK` — walks on the ground, climbs one block steps and falls down ledges.
+- `FLY` — flies at `fly-height` above the owner's feet.
+- `HOVER` — floats `hover-height` blocks above the ground.
+
+Animations switch automatically: `idle`, `walk`, `run` (falls back to `sprint` / `walk`), `jump`, `fly`,
+`owner_attack` and `owner_hurt`. Animation names are configurable in `config.yml`.
+
+Pet definitions, per-user assignments, each player's equipped pet and their preferences (name, scale) are stored in
+`plugins/RadiantEngine/pets.yml`:
 
 ```yaml
 pets:
   dragon:
     model: dragon
-    movement: FLY        # WALK or FLY
+    movement: FLY        # WALK, FLY or HOVER
     scale: 0.5
-    name: "<aqua>{player}'s dragon"
+    name: "<aqua>{player}'s dragon"   # floating name (or tag_ bones)
 assignments:
   dragon: "Steve, Alex, 069a79f4-44e9-4726-a5be-fca90e38aaf5"   # names or UUIDs, list or comma separated
 ```
@@ -294,16 +357,24 @@ assignments:
 | `/radiant pet gui` | Open the pet menu. | `radiantengine.command.pet` (everyone by default) |
 | `/radiant pet summon <pet>` | Summon a pet. | `radiantengine.command.pet` |
 | `/radiant pet dismiss` | Dismiss your pet. | `radiantengine.command.pet` |
+| `/radiant pet stay` / `follow` | Make your pet wait in place / follow you again. | `radiantengine.command.pet` |
+| `/radiant pet name <name\|reset>` | Floating name over your pet. | `radiantengine.pet.rename` (colors: `radiantengine.pet.rename.format`) |
+| `/radiant pet scale <value\|reset>` | Pet size multiplier (`pets.player-scale` limits). | `radiantengine.pet.scale` |
 | `/radiant pet list` | List the pets you can use. | `radiantengine.command.pet` |
 | `/radiant pet assign <player1,player2,...> <pet>` | Grant a pet to several players. | `radiantengine.admin` |
 | `/radiant pet unassign <player1,player2,...> <pet>` | Revoke a pet from several players. | `radiantengine.admin` |
+
+Options in `config.yml` (`pets:`): `follow-trail`, `acceleration`, `stop-distance`, `teleport-distance`,
+`hide-in-combat` + `combat-seconds`, `hide-while-disguised`, `persist` (keep the pet after reconnecting),
+`name-tag`, `player-scale` and `stay-max-distance`. Pets are removed on death, quit and world change and summoned
+again next to their owner (after respawning, reconnecting or arriving in the new world).
 
 Access to each pet: `radiantengine.pet.<id>`, `radiantengine.pet.*` or a direct assignment in `pets.yml`.
 
 ## 3D Cosmetics
 
-Cosmetics are attached to the player, follow the body rotation and posture (sneaking, gliding, swimming) and use the
-`idle`, `walk`, `sprint`, `jump` and `fly` animations.
+Cosmetics are attached to the player and follow the body rotation and posture, using the `idle`, `walk`, `sprint`,
+`jump`, `fly`, `swim` and `sneak` animations.
 
 | Anchor | Typical use | Model origin |
 |---|---|---|
@@ -311,12 +382,28 @@ Cosmetics are attached to the player, follow the body rotation and posture (snea
 | `head` | Hats, halos | Eye level, turns with the head (optional pitch) |
 | `orbit` | Orbs, small companions | Orbits around the player (`radius`, `speed`, `height`) |
 
-Head cosmetics are hidden from their owner so they never block the first person camera (`self-view: AUTO`).
-Cosmetics are also hidden while the player is disguised or invisible (configurable).
+- **Postures:** `standing`, `sneaking`, `swimming`, `gliding` (elytra), `riding` and `sleeping` each have an
+  adjustment (tilt around a pivot, drop, offset, hide). The defaults match the vanilla body (e.g. back cosmetics lean
+  28.6° around the neck while sneaking and lie flat while swimming or gliding) and can be overridden per cosmetic with
+  `poses:`. Posture changes are eased, never snapped.
+- **Smooth rotation:** the body yaw is estimated like the vanilla body (it follows the walking direction and only
+  turns when the head is more than 50° away), then smoothed (`cosmetics.smoothing`), so cosmetics do not vibrate when
+  the camera moves.
+- **First person:** head cosmetics are always hidden from their owner, and back / head cosmetics also while swimming
+  or gliding (`self-view: AUTO`; `VISIBLE` / `HIDDEN` force it).
+- Cosmetics are hidden while the player is disguised, invisible, doing an emote, in spectator or sleeping
+  (configurable), are re-created after a world change or a long teleport, and are kept after reconnecting when
+  `cosmetics.persist: true`.
 
 ```yaml
 cosmetics:
-  angel_wings: { model: angel_wings, anchor: back, offset: [0, 0, -0.05] }
+  angel_wings:
+    model: angel_wings
+    anchor: back
+    offset: [0, 0, -0.05]
+    poses:
+      sneaking: { tilt: 28.6, pivot: 1.2, drop: -0.2 }
+      gliding: { hide-owner: false }
   crown:       { model: crown, anchor: head, offset: [0, 0.3, 0] }
   spirit_orb:  { model: spirit_orb, anchor: orbit, radius: 1.1, speed: 120, height: 1.3, scale: 0.6 }
 assignments:

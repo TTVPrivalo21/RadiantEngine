@@ -12,13 +12,31 @@
 #   head  -> el origen va a la altura de los ojos y gira con la cabeza (sombreros, aureolas)
 #   orbit -> el modelo orbita alrededor del jugador (radius, speed en grados/s, height)
 # offset: [derecha, arriba, adelante] en bloques, relativo al cuerpo del jugador
-# self-view: AUTO (oculta los de cabeza para no tapar la camara), VISIBLE o HIDDEN
+# self-view: AUTO (oculta los de cabeza y, al nadar o planear, los de espalda para no tapar la camara), VISIBLE o HIDDEN
+#
+# poses (opcional): ajuste por postura del jugador. Posturas: standing, sneaking, swimming, gliding (elytra), riding, sleeping
+#   tilt: inclinacion hacia delante (grados)       pivot: altura (bloques) sobre la que gira la inclinacion
+#   drop: bajada / subida del cosmetico           offset: [derecha, arriba, adelante] extra
+#   follow-pitch: sumar la mirada a la inclinacion  hide: ocultarlo   hide-owner: ocultarlo solo a su dueño
+# Valores por defecto (ya incluidos, solo hace falta indicar lo que quieras cambiar):
+#   back:  sneaking {tilt: 28.6, pivot: 1.2, drop: -0.2}  swimming/gliding {tilt: 90, pivot: 1.0, drop: -0.7, follow-pitch: true, hide-owner: true}
+#   head:  swimming/gliding {tilt: 90, follow-pitch: true, hide-owner: true}
+#   orbit: swimming/gliding {drop: -0.6}
+#   todos: sleeping {hide: true}
 cosmetics:
   example_wings:
     model: example_wings
     anchor: back
     offset: [0.0, 0.0, -0.05]
     scale: 1.0
+    # ejemplo de ajuste por postura (opcional)
+    poses:
+      sneaking:
+        tilt: 28.6
+        pivot: 1.2
+        drop: -0.2
+      gliding:
+        hide-owner: false
   example_crown:
     model: example_crown
     anchor: head

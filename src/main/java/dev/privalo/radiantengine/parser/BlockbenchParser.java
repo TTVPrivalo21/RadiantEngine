@@ -58,6 +58,9 @@ public final class BlockbenchParser {
     private RigBlueprint blueprint;
     private File sourceFile;
 
+    /** Larger files are rejected instead of loading them into memory. */
+    public static final long MAX_FILE_SIZE = 64L * 1024 * 1024;
+
     public static boolean isBlockbenchFile(File file) {
         return file.isFile() && file.getName().toLowerCase(Locale.ROOT).endsWith(".bbmodel");
     }
@@ -78,11 +81,54 @@ public final class BlockbenchParser {
 
     public Result parse(File file) throws IOException {
         this.sourceFile = file;
-        JsonObject root;
+        long size = file.length();
+        if (size <= 0) {
+            throw new IOException("el archivo esta vacio");
+        }
+        if (size > MAX_FILE_SIZE) {
+            throw new IOException("el archivo ocupa " + (size / (1024 * 1024)) + " MB (maximo " + (MAX_FILE_SIZE / (1024 * 1024)) + " MB)");
+        }
+        com.google.gson.JsonElement parsed;
         try (Reader reader = Files.newBufferedReader(file.toPath(), StandardCharsets.UTF_8)) {
-            root = JsonParser.parseReader(reader).getAsJsonObject();
+            parsed = JsonParser.parseReader(reader);
+        } catch (com.google.gson.JsonParseException e) {
+            throw new IOException("JSON invalido: " + (e.getCause() != null ? e.getCause().getMessage() : e.getMessage()));
+        }
+        if (parsed == null || !parsed.isJsonObject()) {
+            throw new IOException("no es un modelo de Blockbench (se esperaba un objeto JSON)");
+        }
+        JsonObject root = parsed.getAsJsonObject();
+        if (!root.has("elements") && !root.has("outliner")) {
+            throw new IOException("no contiene 'elements' ni 'outliner' (¿no es un .bbmodel?)");
         }
         return parse(modelIdFromFile(file), root);
+    }
+
+    /** Sanity checks that do not stop the import but explain why a model would look wrong. */
+    private void validate() {
+        int renderable = 0;
+        int invalid = 0;
+        for (dev.privalo.radiantengine.blueprint.BoneBlueprint bone : blueprint.getBones().values()) {
+            for (dev.privalo.radiantengine.blueprint.Cube cube : bone.getCubes()) {
+                if (!cube.isFinite()) {
+                    invalid++;
+                }
+            }
+            if (bone.hasGeometry() && !bone.isGhost()) {
+                renderable++;
+            }
+        }
+        if (blueprint.getBones().isEmpty()) {
+            warn("El modelo no tiene grupos (huesos); no se mostrara nada.");
+        } else if (renderable == 0) {
+            warn("Ningun hueso tiene cubos visibles; el modelo sera invisible.");
+        }
+        if (invalid > 0) {
+            warn(invalid + " cubo(s) tienen coordenadas invalidas (NaN/infinito) y se ignoraran.");
+        }
+        if (renderable > 0 && blueprint.getTextures().isEmpty()) {
+            warn("El modelo no tiene texturas; los cubos sin textura no se exportan.");
+        }
     }
 
     public Result parse(String modelId, JsonObject root) {
@@ -98,6 +144,7 @@ public final class BlockbenchParser {
         readPlaceholders(root);
         readAnimations(root);
         computeExtents();
+        validate();
         if (blueprint.getMainHitbox() == null) {
             warn("El modelo no tiene un grupo 'hitbox' con un cubo; se usara la hitbox de la entidad base.");
         } else if (blueprint.getMainHitbox().eyeHeight() <= 0) {

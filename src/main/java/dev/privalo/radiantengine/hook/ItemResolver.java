@@ -26,6 +26,8 @@ public final class ItemResolver {
     private OraxenHook oraxen;
     private int brandingCustomModelData = -1;
     private String brandingModelPath;
+    private int skinCubeCustomModelData = -1;
+    private String skinCubeModelPath;
     private final Map<String, ItemStack> boneCache = new HashMap<>();
 
     public ItemResolver(RadiantEngine plugin) {
@@ -133,6 +135,39 @@ public final class ItemResolver {
         this.brandingCustomModelData = customModelData;
         this.brandingModelPath = modelPath;
         boneCache.remove("__branding");
+    }
+
+    /** Tintable cube of the skin emote rig generated in the last reload (-1 = not available). */
+    public void setSkinCube(int customModelData, String modelPath) {
+        this.skinCubeCustomModelData = customModelData;
+        this.skinCubeModelPath = modelPath;
+        boneCache.remove("__skin_cube");
+    }
+
+    public boolean hasSkinCube() {
+        return skinCubeCustomModelData > 0;
+    }
+
+    /** Cube item dyed with {@code color} (null when the pack has no skin cube). */
+    public ItemStack skinCube(Color color) {
+        if (skinCubeCustomModelData <= 0) {
+            return null;
+        }
+        ItemStack base = boneCache.get("__skin_cube");
+        if (base == null) {
+            base = createBase("radiant", "emote", skinCubeCustomModelData, skinCubeModelPath, OraxenExporter.SKIN_CUBE_ID);
+            boneCache.put("__skin_cube", base);
+        }
+        ItemStack item = base.clone();
+        ItemMeta meta = item.getItemMeta();
+        if (meta instanceof LeatherArmorMeta leather) {
+            leather.setColor(color);
+            item.setItemMeta(leather);
+        } else if (meta instanceof PotionMeta potion) {
+            potion.setColor(color);
+            item.setItemMeta(potion);
+        }
+        return item;
     }
 
     public boolean hasBrandingItem() {

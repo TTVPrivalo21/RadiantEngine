@@ -35,6 +35,9 @@ public final class OraxenExporter {
     /** Oraxen id of the custom logo item. */
     public static final String BRANDING_ID = "radiant_branding_logo";
 
+    /** Oraxen id of the tintable cube used by skin emotes. */
+    public static final String SKIN_CUBE_ID = "radiant_emote_skin_cube";
+
     public static String itemId(String model, String bone) {
         return ("radiant_" + model + "_" + bone).replaceAll("[^a-z0-9_]", "_");
     }
@@ -46,13 +49,20 @@ public final class OraxenExporter {
         return export(blueprints, -1, null, null);
     }
 
+    public boolean export(Collection<RigBlueprint> blueprints, int brandingCmd, String brandingModel, byte[] packIcon)
+            throws IOException {
+        return export(blueprints, brandingCmd, brandingModel, -1, null, packIcon);
+    }
+
     /**
      * @param brandingCmd   CustomModelData of the custom logo item (-1 = none)
      * @param brandingModel model path of the logo item
+     * @param skinCubeCmd   CustomModelData of the emote skin cube (-1 = none)
+     * @param skinCubeModel model path of the emote skin cube
      * @param packIcon      custom logo to use as Oraxen pack.png, or null to leave Oraxen's icon untouched
      */
-    public boolean export(Collection<RigBlueprint> blueprints, int brandingCmd, String brandingModel, byte[] packIcon)
-            throws IOException {
+    public boolean export(Collection<RigBlueprint> blueprints, int brandingCmd, String brandingModel, int skinCubeCmd,
+                          String skinCubeModel, byte[] packIcon) throws IOException {
         String ns = settings.namespace;
         File itemsFile = new File(oraxenFolder, "items/" + settings.oraxenItemsFile);
         File targetAssets = new File(oraxenFolder, "pack/assets/" + ns);
@@ -79,6 +89,16 @@ public final class OraxenExporter {
             pack.set("generate_model", false);
             pack.set("model", brandingModel);
             pack.set("custom_model_data", brandingCmd);
+        }
+        if (skinCubeCmd > 0 && skinCubeModel != null) {
+            ConfigurationSection cube = yaml.createSection(SKIN_CUBE_ID);
+            cube.set("displayname", "<white>RadiantEngine emote");
+            cube.set("material", material);
+            cube.set("excludeFromInventory", true);
+            ConfigurationSection pack = cube.createSection("Pack");
+            pack.set("generate_model", false);
+            pack.set("model", skinCubeModel);
+            pack.set("custom_model_data", skinCubeCmd);
         }
         for (RigBlueprint bp : blueprints) {
             if (bp.getIconCustomModelData() > 0) {

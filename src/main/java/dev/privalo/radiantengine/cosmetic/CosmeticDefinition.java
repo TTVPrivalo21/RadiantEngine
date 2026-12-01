@@ -3,6 +3,7 @@ package dev.privalo.radiantengine.cosmetic;
 import org.bukkit.configuration.ConfigurationSection;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Locale;
 
 /**
@@ -23,10 +24,11 @@ import java.util.Locale;
  * @param radius      orbit radius
  * @param speed       orbit speed in degrees per second
  * @param height      orbit height above the feet
+ * @param poses       adjustment per player posture (sneaking, swimming, elytra...)
  */
 public record CosmeticDefinition(String id, String model, Anchor anchor, double right, double up, double forward,
                                  float scale, SelfView selfView, boolean followPitch, double radius, double speed,
-                                 double height) {
+                                 double height, Map<CosmeticPose, CosmeticPose.Adjust> poses) {
 
     public enum Anchor {
         BACK,
@@ -64,6 +66,12 @@ public record CosmeticDefinition(String id, String model, Anchor anchor, double 
     }
 
     /** @return true if the owner must not see this cosmetic */
+    /** Adjustment for a posture (never null). */
+    public CosmeticPose.Adjust pose(CosmeticPose pose) {
+        CosmeticPose.Adjust a = poses.get(pose);
+        return a == null ? CosmeticPose.Adjust.NONE : a;
+    }
+
     public boolean hiddenFromOwner() {
         return switch (selfView) {
             case VISIBLE -> false;
@@ -87,11 +95,13 @@ public record CosmeticDefinition(String id, String model, Anchor anchor, double 
                 s.getBoolean("follow-pitch", false),
                 Math.max(0.2, s.getDouble("radius", 1.1)),
                 s.getDouble("speed", 90),
-                s.getDouble("height", 1.2));
+                s.getDouble("height", 1.2),
+                CosmeticPose.load(anchor, s.getConfigurationSection("poses")));
     }
 
     public static CosmeticDefinition implicit(String modelId, Anchor anchor) {
         String id = modelId.toLowerCase(Locale.ROOT);
-        return new CosmeticDefinition(id, id, anchor, 0, 0, 0, 1f, SelfView.AUTO, false, 1.1, 90, 1.2);
+        return new CosmeticDefinition(id, id, anchor, 0, 0, 0, 1f, SelfView.AUTO, false, 1.1, 90, 1.2,
+                CosmeticPose.defaults(anchor));
     }
 }

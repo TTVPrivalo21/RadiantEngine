@@ -26,6 +26,8 @@ public final class DisguiseManager {
 
     private final RadiantEngine plugin;
     private final Set<UUID> invisibilityApplied = new HashSet<>();
+    /** Invisibility the player already had before the disguise replaced it (restored on undisguise). */
+    private final Map<UUID, PotionEffect> previousInvisibility = new HashMap<>();
     private final Set<UUID> hiddenPlayers = new HashSet<>();
     private final Map<UUID, Settings.SelfView> selfViews = new HashMap<>();
 
@@ -36,6 +38,9 @@ public final class DisguiseManager {
     public ActiveRig disguise(Player player, String modelId) {
         if (!plugin.getRegistry().contains(modelId)) {
             return null;
+        }
+        if (plugin.getEmoteManager() != null && plugin.getEmoteManager().isHumanoidEmote(player)) {
+            plugin.getEmoteManager().stop(player);
         }
         RiggedEntity existing = plugin.getRigManager().get(player);
         if (existing != null) {
@@ -114,8 +119,11 @@ public final class DisguiseManager {
                 }
             }
         } else {
-            if (!player.hasPotionEffect(PotionEffectType.INVISIBILITY)) {
-                invisibilityApplied.add(player.getUniqueId());
+            if (invisibilityApplied.add(player.getUniqueId())) {
+                PotionEffect current = player.getPotionEffect(PotionEffectType.INVISIBILITY);
+                if (current != null) {
+                    previousInvisibility.put(player.getUniqueId(), current);
+                }
             }
             player.addPotionEffect(new PotionEffect(PotionEffectType.INVISIBILITY, PotionEffect.INFINITE_DURATION,
                     0, true, false, false));
@@ -130,9 +138,27 @@ public final class DisguiseManager {
                 }
             }
         }
-        if (invisibilityApplied.remove(player.getUniqueId())) {
-            player.removePotionEffect(PotionEffectType.INVISIBILITY);
+        restoreInvisibility(player);
+    }
+
+    /** Removes the disguise invisibility and gives back the invisibility the player had before (if any). */
+    private void restoreInvisibility(Player player) {
+        if (!invisibilityApplied.remove(player.getUniqueId())) {
+            return;
         }
+        PotionEffect previous = previousInvisibility.remove(player.getUniqueId());
+        PotionEffect now = player.getPotionEffect(PotionEffectType.INVISIBILITY);
+        if (now != null && now.isInfinite() && now.isAmbient()) {
+            player.removePotionEffect(PotionEffectType.INVISIBILITY);
+            if (previous != null) {
+                player.addPotionEffect(previous);
+            }
+        }
+    }
+
+    /** True while the player is hidden from other players by the disguise (hide mode). */
+    public boolean isHiddenByDisguise(Player player) {
+        return hiddenPlayers.contains(player.getUniqueId());
     }
 
     public void handleJoin(Player player) {
@@ -162,9 +188,8 @@ public final class DisguiseManager {
                 other.showEntity(plugin, player);
             }
         }
-        if (invisibilityApplied.remove(player.getUniqueId())) {
-            player.removePotionEffect(PotionEffectType.INVISIBILITY);
-        }
+        restoreInvisibility(player);
+        selfViews.remove(player.getUniqueId());
     }
 
     public void shutdown() {

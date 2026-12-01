@@ -5,6 +5,7 @@ import dev.privalo.radiantengine.animation.runtime.RigState;
 import dev.privalo.radiantengine.blueprint.RigBlueprint;
 import dev.privalo.radiantengine.config.Settings;
 import dev.privalo.radiantengine.cosmetic.CosmeticManager;
+import dev.privalo.radiantengine.emote.EmoteManager;
 import dev.privalo.radiantengine.pet.ActivePet;
 import dev.privalo.radiantengine.pet.PetManager;
 import dev.privalo.radiantengine.hologram.HologramMode;
@@ -559,6 +560,33 @@ public final class RadiantAPI {
         getPlugin().getHologramManager().update(hologram);
     }
 
+    // ------------------------------------------------------------------ emotes
+
+    /**
+     * Plays an emote from emotes.yml. Disguised players play the emote animation of their model; everybody else gets a
+     * temporary humanoid rig with their skin colors (their real body is hidden until the emote ends).
+     *
+     * @param checkPermission require radiantengine.emote.&lt;id&gt;
+     * @return the result of the operation
+     */
+    public static EmoteManager.Result playEmote(Player player, String emoteId, boolean checkPermission) {
+        return getPlugin().getEmoteManager().play(player, emoteId, checkPermission);
+    }
+
+    /** Stops the player's emote (rig removed and body shown instantly). @return true if one was playing */
+    public static boolean stopEmote(Player player) {
+        return getPlugin().getEmoteManager().stop(player);
+    }
+
+    public static boolean isEmoting(Player player) {
+        return getPlugin().getEmoteManager().isEmoting(player);
+    }
+
+    /** Ids of the emotes the player may use. */
+    public static List<String> getEmotes(Player player) {
+        return getPlugin().getEmoteManager().available(player).stream().map(d -> d.id()).toList();
+    }
+
     // ------------------------------------------------------------------ pets
 
     /**
@@ -580,6 +608,21 @@ public final class RadiantAPI {
      */
     public static boolean dismissPet(Player player) {
         return getPlugin().getPetManager().dismiss(player);
+    }
+
+    /** Makes the player's pet stay in place (true) or follow again (false). @return false without an active pet */
+    public static boolean setPetStay(Player player, boolean stay) {
+        return getPlugin().getPetManager().setStay(player, stay);
+    }
+
+    /** Sets the name shown over the player's pet (MiniMessage allowed), or clears it with null. */
+    public static void setPetName(Player player, String miniMessageName) {
+        getPlugin().getPetManager().setCustomName(player, miniMessageName, true);
+    }
+
+    /** Sets the player's pet scale multiplier (clamped to pets.player-scale). @return applied value */
+    public static double setPetScale(Player player, double scale) {
+        return getPlugin().getPetManager().setPlayerScale(player, scale);
     }
 
     /**

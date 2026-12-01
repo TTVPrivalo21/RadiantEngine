@@ -9,13 +9,14 @@
 pets:
   example_dragon:
     model: example_dragon      # id del .bbmodel
-    movement: FLY              # WALK (sigue el suelo) o FLY (flota junto al dueño)
+    movement: FLY              # WALK (camina por el suelo), FLY (vuela junto al dueño) o HOVER (flota sobre el suelo)
     scale: 0.5
     speed: 0.25                # bloques por tick caminando
     sprint-speed: 0.42         # bloques por tick si el dueño corre
     follow-distance: 2.0       # distancia detras del dueño
     fly-height: 1.6            # altura sobre los pies del dueño (FLY)
-    name: "<aqua>Dragon de {player}"   # se muestra en huesos tag_ (MiniMessage)
+    hover-height: 0.5          # altura sobre el suelo (HOVER)
+    name: "<aqua>Dragon de {player}"   # nombre flotante (o en huesos tag_). Cada jugador puede cambiarlo con /radiant pet name
     rideable: true             # el dueño puede montarla (GUI: click derecho, /radiant pet ride o click sobre ella)
     mount-profile: example_dragon   # perfil de mounts.yml (por defecto, el id del modelo)
 
@@ -27,3 +28,6 @@ assignments: {}
 
 # Mascota equipada por jugador (UUID -> mascota). Lo gestiona el plugin.
 equipped: {}
+
+# Preferencias por jugador (/radiant pet name y /radiant pet scale). Lo gestiona el plugin.
+preferences: {}

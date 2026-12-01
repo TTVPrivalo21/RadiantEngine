@@ -588,6 +588,15 @@ public final class RigManager {
         }
         return new KillResult(rigs, orphans);
     }
+    /** Clears per-viewer visibility state of a player that left the server (prevents stale hide flags / leaks). */
+    public void forgetViewer(UUID viewer) {
+        for (RiggedEntity me : entities.values()) {
+            for (ActiveRig rig : me.models()) {
+                rig.forgetViewer(viewer);
+            }
+        }
+    }
+
     public void shutdown() {
         if (task != null) {
             task.cancel();

@@ -15,17 +15,22 @@ import java.util.Locale;
  * @param sprintSpeed    blocks per tick while the owner sprints
  * @param followDistance distance kept behind the owner
  * @param flyHeight      height above the owner's feet for FLY pets
+ * @param hoverHeight    height above the ground for HOVER pets
  * @param name           MiniMessage name shown on tag_ bones ({player} placeholder), may be null
  * @param rideable       the owner can ride the pet (it then moves with its mount profile)
  * @param mountProfile   mounts.yml profile used while ridden (null = model id)
  */
 public record PetDefinition(String id, String model, Movement movement, float scale, double speed, double sprintSpeed,
-                            double followDistance, double flyHeight, String name, boolean rideable,
+                            double followDistance, double flyHeight, double hoverHeight, String name, boolean rideable,
                             String mountProfile) {
 
     public enum Movement {
+        /** Follows the ground, climbs steps and falls down ledges. */
         WALK,
-        FLY;
+        /** Flies at {@code fly-height} above the owner's feet. */
+        FLY,
+        /** Floats a little above the ground ({@code hover-height}) following the terrain. */
+        HOVER;
 
         public static Movement parse(String s, Movement def) {
             if (s == null) {
@@ -41,7 +46,7 @@ public record PetDefinition(String id, String model, Movement movement, float sc
 
     /** Defaults used for pets that are not defined in pets.yml. */
     public record Defaults(Movement movement, double speed, double sprintSpeed, double followDistance,
-                           double flyHeight, boolean rideable) {
+                           double flyHeight, double hoverHeight, boolean rideable) {
     }
 
     public static PetDefinition fromSection(String id, ConfigurationSection s, Defaults d) {
@@ -54,6 +59,7 @@ public record PetDefinition(String id, String model, Movement movement, float sc
                 Math.max(0.01, s.getDouble("sprint-speed", d.sprintSpeed())),
                 Math.max(0.5, s.getDouble("follow-distance", d.followDistance())),
                 s.getDouble("fly-height", d.flyHeight()),
+                Math.max(0, s.getDouble("hover-height", d.hoverHeight())),
                 s.getString("name"),
                 s.getBoolean("rideable", d.rideable()),
                 s.getString("mount-profile"));
@@ -61,7 +67,7 @@ public record PetDefinition(String id, String model, Movement movement, float sc
 
     public static PetDefinition implicit(String modelId, Defaults d) {
         String id = modelId.toLowerCase(Locale.ROOT);
-        return new PetDefinition(id, id, d.movement(), 1f, d.speed(), d.sprintSpeed(), d.followDistance(), d.flyHeight(), null,
+        return new PetDefinition(id, id, d.movement(), 1f, d.speed(), d.sprintSpeed(), d.followDistance(), d.flyHeight(), d.hoverHeight(), null,
                 d.rideable(), null);
     }
 }

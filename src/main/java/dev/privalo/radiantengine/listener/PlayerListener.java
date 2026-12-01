@@ -38,6 +38,7 @@ public final class PlayerListener implements Listener {
         Player player = event.getPlayer();
         plugin.getMountManager().dismount(player);
         plugin.getDisguiseManager().handleQuit(player);
+        plugin.getRigManager().forgetViewer(player.getUniqueId());
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)

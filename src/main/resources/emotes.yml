@@ -1,0 +1,242 @@
+# =====================================================================
+#   RadiantEngine - Emotes
+#   /radiant emote <emote> | /radiant emote stop | /radiant emotes
+#   Permiso: radiantengine.emote.<id> (o radiantengine.emote.*)
+#
+#   Sin modelo: se crea un cuerpo humanoide articulado temporal con la skin del jugador
+#   (cabeza = su cabeza real, torso / brazos / piernas = colores de su skin) y se oculta
+#   su cuerpo real a los demas mientras dura el emote.
+#   Con un disfraz (/radiant disguise): se reproduce la animacion 'model-animation' del modelo.
+#
+#   Keyframes por parte: root, body, head, right_arm, left_arm, right_leg, left_leg
+#     - { t: <tick>, rot: [x, y, z], pos: [x, y, z], ease: smooth|linear|step }
+#     t   = tick (20 ticks = 1 segundo)
+#     rot = grados:
+#           x  brazos/piernas: negativo = hacia delante / arriba (-90 horizontal, -180 arriba)
+#              cuerpo/cabeza: positivo = inclinarse hacia delante / mirar abajo
+#           y  brazos/piernas: positivo = girar hacia el centro del cuerpo
+#              cuerpo/cabeza: positivo = girar a la izquierda
+#           z  brazos/piernas: positivo = abrir hacia fuera
+#              cuerpo/cabeza: positivo = inclinarse a la derecha
+#     pos = desplazamiento en bloques (x izquierda, y arriba, z delante); util en 'root'
+#
+#   Opciones de cada emote:
+#     display-name    nombre (MiniMessage)
+#     duration        duracion en ticks (por defecto, el ultimo keyframe)
+#     loop            repetir hasta cancelarlo
+#     loop-start      tick desde el que se repite (entrar en la pose una vez y repetir el resto)
+#     head-look       la cabeza sigue la mirada del jugador
+#     model-animation animacion usada si el jugador lleva un disfraz (por defecto, el id)
+#     sound           sonido al empezar (opcional), p.ej. entity.player.levelup
+#     cancel-on       move / jump / sneak / damage / item-change (por defecto: emotes.default-cancel)
+# =====================================================================
+
+emotes:
+  wave:
+    display-name: "<yellow>Saludar</yellow>"
+    duration: 40
+    keyframes:
+      right_arm:
+        - { t: 0, rot: [0, 0, 0] }
+        - { t: 6, rot: [-10, 0, 155] }
+        - { t: 11, rot: [-10, 0, 128] }
+        - { t: 16, rot: [-10, 0, 158] }
+        - { t: 21, rot: [-10, 0, 128] }
+        - { t: 26, rot: [-10, 0, 158] }
+        - { t: 31, rot: [-10, 0, 135] }
+        - { t: 40, rot: [0, 0, 0] }
+      left_arm:
+        - { t: 0, rot: [0, 0, 0] }
+        - { t: 6, rot: [0, 0, 6] }
+        - { t: 34, rot: [0, 0, 6] }
+        - { t: 40, rot: [0, 0, 0] }
+      body:
+        - { t: 0, rot: [0, 0, 0] }
+        - { t: 6, rot: [0, 0, -3] }
+        - { t: 34, rot: [0, 0, -3] }
+        - { t: 40, rot: [0, 0, 0] }
+
+  dance:
+    display-name: "<light_purple>Bailar</light_purple>"
+    duration: 40
+    loop: true
+    keyframes:
+      root:
+        - { t: 0, pos: [0, 0, 0] }
+        - { t: 5, pos: [0, -0.06, 0] }
+        - { t: 10, pos: [0, 0, 0] }
+        - { t: 15, pos: [0, -0.06, 0] }
+        - { t: 20, pos: [0, 0, 0] }
+        - { t: 25, pos: [0, -0.06, 0] }
+        - { t: 30, pos: [0, 0, 0] }
+        - { t: 35, pos: [0, -0.06, 0] }
+        - { t: 40, pos: [0, 0, 0] }
+      body:
+        - { t: 0, rot: [0, 0, 0] }
+        - { t: 10, rot: [0, 15, 6] }
+        - { t: 20, rot: [0, 0, 0] }
+        - { t: 30, rot: [0, -15, -6] }
+        - { t: 40, rot: [0, 0, 0] }
+      head:
+        - { t: 0, rot: [0, 0, 0] }
+        - { t: 10, rot: [-8, 0, 8] }
+        - { t: 20, rot: [0, 0, 0] }
+        - { t: 30, rot: [-8, 0, -8] }
+        - { t: 40, rot: [0, 0, 0] }
+      right_arm:
+        - { t: 0, rot: [0, 0, 30] }
+        - { t: 10, rot: [-30, 0, 140] }
+        - { t: 20, rot: [0, 0, 30] }
+        - { t: 30, rot: [-120, 0, 20] }
+        - { t: 40, rot: [0, 0, 30] }
+      left_arm:
+        - { t: 0, rot: [-120, 0, 20] }
+        - { t: 10, rot: [0, 0, 30] }
+        - { t: 20, rot: [-30, 0, 140] }
+        - { t: 30, rot: [0, 0, 30] }
+        - { t: 40, rot: [-120, 0, 20] }
+      right_leg:
+        - { t: 0, rot: [0, 0, 0] }
+        - { t: 10, rot: [-25, 0, 6] }
+        - { t: 20, rot: [0, 0, 0] }
+        - { t: 30, rot: [10, 0, 0] }
+        - { t: 40, rot: [0, 0, 0] }
+      left_leg:
+        - { t: 0, rot: [10, 0, 0] }
+        - { t: 10, rot: [0, 0, 0] }
+        - { t: 20, rot: [-25, 0, 6] }
+        - { t: 30, rot: [0, 0, 0] }
+        - { t: 40, rot: [10, 0, 0] }
+
+  clap:
+    display-name: "<gold>Aplaudir</gold>"
+    duration: 40
+    keyframes:
+      head:
+        - { t: 0, rot: [0, 0, 0] }
+        - { t: 6, rot: [10, 0, 0] }
+        - { t: 34, rot: [10, 0, 0] }
+        - { t: 40, rot: [0, 0, 0] }
+      right_arm: &clap_arm
+        - { t: 0, rot: [0, 0, 0] }
+        - { t: 6, rot: [-70, 10, 0] }
+        - { t: 9, rot: [-70, 33, 0] }
+        - { t: 13, rot: [-70, 10, 0] }
+        - { t: 17, rot: [-70, 33, 0] }
+        - { t: 21, rot: [-70, 10, 0] }
+        - { t: 25, rot: [-70, 33, 0] }
+        - { t: 29, rot: [-70, 10, 0] }
+        - { t: 33, rot: [-70, 33, 0] }
+        - { t: 40, rot: [0, 0, 0] }
+      left_arm: *clap_arm
+
+  sit:
+    display-name: "<aqua>Sentarse</aqua>"
+    duration: 70
+    loop: true
+    loop-start: 10
+    keyframes:
+      root:
+        - { t: 0, pos: [0, 0, 0] }
+        - { t: 10, pos: [0, -0.62, 0] }
+        - { t: 70, pos: [0, -0.62, 0] }
+      body:
+        - { t: 0, rot: [0, 0, 0] }
+        - { t: 10, rot: [-6, 0, 0] }
+        - { t: 40, rot: [-8, 0, 0] }
+        - { t: 70, rot: [-6, 0, 0] }
+      right_leg: &sit_leg
+        - { t: 0, rot: [0, 0, 0] }
+        - { t: 10, rot: [-88, 0, 8] }
+        - { t: 70, rot: [-88, 0, 8] }
+      left_leg: *sit_leg
+      right_arm: &sit_arm
+        - { t: 0, rot: [0, 0, 0] }
+        - { t: 10, rot: [-28, 6, 8] }
+        - { t: 40, rot: [-31, 6, 8] }
+        - { t: 70, rot: [-28, 6, 8] }
+      left_arm: *sit_arm
+
+  victory:
+    display-name: "<green>Victoria</green>"
+    duration: 50
+    sound: entity.player.levelup
+    keyframes:
+      root:
+        - { t: 0, pos: [0, 0, 0] }
+        - { t: 6, pos: [0, -0.1, 0] }
+        - { t: 12, pos: [0, 0.45, 0] }
+        - { t: 18, pos: [0, 0, 0] }
+        - { t: 50, pos: [0, 0, 0] }
+      head:
+        - { t: 0, rot: [0, 0, 0] }
+        - { t: 12, rot: [-20, 0, 0] }
+        - { t: 42, rot: [-20, 0, 0] }
+        - { t: 50, rot: [0, 0, 0] }
+      right_arm: &victory_arm
+        - { t: 0, rot: [0, 0, 0] }
+        - { t: 6, rot: [0, 0, 25] }
+        - { t: 12, rot: [-15, 0, 160] }
+        - { t: 24, rot: [-15, 0, 148] }
+        - { t: 32, rot: [-15, 0, 165] }
+        - { t: 42, rot: [-15, 0, 155] }
+        - { t: 50, rot: [0, 0, 0] }
+      left_arm: *victory_arm
+      right_leg: &victory_leg
+        - { t: 0, rot: [0, 0, 0] }
+        - { t: 6, rot: [-12, 0, 0] }
+        - { t: 12, rot: [0, 0, 10] }
+        - { t: 20, rot: [0, 0, 0] }
+      left_leg: *victory_leg
+
+  bow:
+    display-name: "<white>Reverencia</white>"
+    duration: 50
+    head-look: false
+    keyframes:
+      body:
+        - { t: 0, rot: [0, 0, 0] }
+        - { t: 12, rot: [55, 0, 0] }
+        - { t: 32, rot: [55, 0, 0] }
+        - { t: 46, rot: [0, 0, 0] }
+      head:
+        - { t: 0, rot: [0, 0, 0] }
+        - { t: 12, rot: [15, 0, 0] }
+        - { t: 32, rot: [15, 0, 0] }
+        - { t: 46, rot: [0, 0, 0] }
+      right_arm:
+        - { t: 0, rot: [0, 0, 0] }
+        - { t: 12, rot: [-60, 40, 0] }
+        - { t: 32, rot: [-60, 40, 0] }
+        - { t: 46, rot: [0, 0, 0] }
+      left_arm:
+        - { t: 0, rot: [0, 0, 0] }
+        - { t: 12, rot: [25, -15, 10] }
+        - { t: 32, rot: [25, -15, 10] }
+        - { t: 46, rot: [0, 0, 0] }
+
+  point:
+    display-name: "<red>Señalar</red>"
+    duration: 40
+    keyframes:
+      right_arm:
+        - { t: 0, rot: [0, 0, 0] }
+        - { t: 6, rot: [-90, 0, 0] }
+        - { t: 34, rot: [-90, 0, 0] }
+        - { t: 40, rot: [0, 0, 0] }
+
+  shrug:
+    display-name: "<gray>Encogerse</gray>"
+    duration: 30
+    keyframes:
+      head:
+        - { t: 0, rot: [0, 0, 0] }
+        - { t: 8, rot: [0, 0, 10] }
+        - { t: 22, rot: [0, 0, 10] }
+        - { t: 30, rot: [0, 0, 0] }
+      right_arm: &shrug_arm
+        - { t: 0, rot: [0, 0, 0] }
+        - { t: 8, rot: [-35, -20, 28] }
+        - { t: 22, rot: [-35, -20, 28] }
+        - { t: 30, rot: [0, 0, 0] }
+      left_arm: *shrug_arm

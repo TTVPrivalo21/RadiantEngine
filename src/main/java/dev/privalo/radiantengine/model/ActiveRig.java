@@ -317,6 +317,12 @@ public final class ActiveRig implements AnimationHandler.EffectSink {
         }
     }
 
+    /** Forgets a player that left: on rejoin the client receives every part again, so the flags must reset. */
+    public void forgetViewer(UUID viewer) {
+        hiddenViewers.remove(viewer);
+        headlessViewers.remove(viewer);
+    }
+
     public Set<UUID> getHiddenViewers() {
         return Collections.unmodifiableSet(hiddenViewers);
     }

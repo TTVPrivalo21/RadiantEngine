@@ -474,6 +474,10 @@ public final class HologramManager {
             return true;
         }
         clickCooldowns.put(player.getUniqueId(), now);
+        if (clickCooldowns.size() > 64) {
+            long limit = Math.max(1000L, plugin.getSettings().holoClickCooldown);
+            clickCooldowns.values().removeIf(t -> now - t > limit);
+        }
         String cmd = h.getCommand()
                 .replace("{player}", player.getName())
                 .replace("{uuid}", player.getUniqueId().toString())
