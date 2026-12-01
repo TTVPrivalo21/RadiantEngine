@@ -4,6 +4,7 @@ import dev.privalo.radiantengine.RadiantEngine;
 import dev.privalo.radiantengine.animation.runtime.AnimationProperty;
 import dev.privalo.radiantengine.blueprint.animation.BlueprintAnimation;
 import dev.privalo.radiantengine.blueprint.animation.LoopMode;
+import dev.privalo.radiantengine.generator.ResourcePackGenerator;
 import dev.privalo.radiantengine.model.ActiveRig;
 import dev.privalo.radiantengine.model.RiggedEntity;
 import dev.privalo.radiantengine.util.EntityCompat;
@@ -36,13 +37,17 @@ import org.bukkit.event.player.PlayerStatisticIncrementEvent;
 import org.bukkit.event.player.PlayerSwapHandItemsEvent;
 import org.bukkit.event.player.PlayerTeleportEvent;
 import org.bukkit.event.player.PlayerToggleSneakEvent;
+import org.bukkit.inventory.EntityEquipment;
+import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.SkullMeta;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
 import org.bukkit.profile.PlayerProfile;
 import org.bukkit.profile.PlayerTextures;
-import org.joml.Matrix4f;
+import org.bukkit.util.Transformation;
+import org.joml.Quaternionf;
+import org.joml.Vector3f;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
@@ -120,8 +125,12 @@ public final class EmoteManager implements Listener {
         private final EmoteDefinition definition;
         private final ActiveRig modelRig;
         private final String modelAnimation;
-        private final Map<SkinPalette.Segment, ItemDisplay> segments = new EnumMap<>(SkinPalette.Segment.class);
+        /** Rig pieces except the head: body parts (articulated mode) or colored segments. */
+        private final Map<String, ItemDisplay> pieces = new LinkedHashMap<>();
         private final Set<UUID> hiddenFrom = new HashSet<>();
+        private final Set<UUID> bedrockViewers = new HashSet<>();
+        private boolean articulated;
+        private boolean selfHidden;
         private ItemDisplay head;
         private SkinPalette palette;
         private String skinUrl;
@@ -158,7 +167,7 @@ public final class EmoteManager implements Listener {
 
         /** Rig entities of a humanoid emote (empty for model emotes). */
         public List<Entity> getEntities() {
-            List<Entity> out = new ArrayList<>(segments.values());
+            List<Entity> out = new ArrayList<>(pieces.values());
             if (head != null) {
                 out.add(head);
             }
@@ -184,6 +193,7 @@ public final class EmoteManager implements Listener {
     private boolean enabled;
     private HideMode hideMode;
     private boolean selfView;
+    private boolean selfHideBody;
     private boolean fetchSkins;
     private boolean allowWhileDisguised;
     private int updateInterval;
@@ -223,6 +233,7 @@ public final class EmoteManager implements Listener {
         enabled = c.getBoolean("emotes.enabled", true);
         hideMode = HideMode.parse(c.getString("emotes.hide-mode", "HIDE"));
         selfView = c.getBoolean("emotes.self-view", true);
+        selfHideBody = c.getBoolean("emotes.self-hide-body", true);
         fetchSkins = c.getBoolean("emotes.fetch-skin-colors", true);
         allowWhileDisguised = c.getBoolean("emotes.allow-while-disguised", true);
         updateInterval = Math.max(1, Math.min(5, c.getInt("emotes.update-interval", 2)));
@@ -426,7 +437,7 @@ public final class EmoteManager implements Listener {
                     e.remove();
                 }
             }
-            s.segments.clear();
+            s.pieces.clear();
             s.head = null;
             if (player != null) {
                 showBody(player, s);
@@ -450,6 +461,10 @@ public final class EmoteManager implements Listener {
 
     // ------------------------------------------------------------------ humanoid rig
 
+    /** Rig piece names in articulated mode (one display per body part, pivoting on its joint). */
+    private static final EmotePart[] LIMB_PARTS = {EmotePart.BODY, EmotePart.RIGHT_ARM, EmotePart.LEFT_ARM,
+            EmotePart.RIGHT_LEG, EmotePart.LEFT_LEG};
+
     private void startHumanoid(Player player, EmoteDefinition def) {
         Session s = new Session(player.getUniqueId(), def, null, null);
         s.anchor = player.getLocation();
@@ -470,17 +485,14 @@ public final class EmoteManager implements Listener {
         s.skinUrl = skinUrl == null ? null : skinUrl.toString();
         SkinPalette cached = s.skinUrl == null ? null : skinCache.get(s.skinUrl);
         s.palette = cached != null ? cached : SkinPalette.fallback(slim, shirt, skin, pants, shoes);
+        s.articulated = plugin.getItemResolver().hasEmoteLimbs();
 
         Location at = flat(player.getLocation());
-        Map<SkinPalette.Segment, Matrix4f> segmentPose = new EnumMap<>(SkinPalette.Segment.class);
-        Matrix4f[] headPose = new Matrix4f[1];
-        pose(s, player, 0, segmentPose, headPose);
-        for (SkinPalette.Segment segment : SkinPalette.Segment.values()) {
-            ItemStack item = segmentItem(s.palette.color(segment));
-            Matrix4f m = segmentPose.get(segment);
-            s.segments.put(segment, spawnDisplay(at, item, m));
+        Map<String, Transformation> pose = pose(s, player, 0);
+        for (Map.Entry<String, ItemStack> piece : items(s).entrySet()) {
+            s.pieces.put(piece.getKey(), spawnDisplay(at, piece.getValue(), pose.get(piece.getKey())));
         }
-        s.head = spawnDisplay(at, headItem(player, profile), headPose[0]);
+        s.head = spawnDisplay(at, headItem(player, profile), pose.get(HEAD));
         sessions.put(player.getUniqueId(), s);
         hideBody(player, s);
         playSound(player, def);
@@ -489,7 +501,42 @@ public final class EmoteManager implements Listener {
         }
     }
 
-    private ItemDisplay spawnDisplay(Location at, ItemStack item, Matrix4f matrix) {
+    private static final String HEAD = "head";
+
+    /** Items of every piece (except the head) for the session mode and palette. */
+    private Map<String, ItemStack> items(Session s) {
+        Map<String, ItemStack> out = new LinkedHashMap<>();
+        SkinPalette p = s.palette;
+        if (s.articulated) {
+            for (EmotePart part : LIMB_PARTS) {
+                List<Color> colors = new ArrayList<>();
+                for (SkinPalette.Segment segment : SkinPalette.Segment.values()) {
+                    if (segment.part() == part) {
+                        colors.add(p.color(segment));
+                    }
+                }
+                String model = switch (part) {
+                    case BODY -> ResourcePackGenerator.EMOTE_BODY;
+                    case RIGHT_ARM, LEFT_ARM -> p.isSlim() ? ResourcePackGenerator.EMOTE_ARM_SLIM : ResourcePackGenerator.EMOTE_ARM;
+                    default -> ResourcePackGenerator.EMOTE_LEG;
+                };
+                ItemStack item = plugin.getItemResolver().emoteLimb(model, colors);
+                if (item == null) {
+                    // the server refused the component: fall back to colored segments for this session
+                    s.articulated = false;
+                    return items(s);
+                }
+                out.put(part.name(), item);
+            }
+        } else {
+            for (SkinPalette.Segment segment : SkinPalette.Segment.values()) {
+                out.put(segment.name(), segmentItem(p.color(segment)));
+            }
+        }
+        return out;
+    }
+
+    private ItemDisplay spawnDisplay(Location at, ItemStack item, Transformation transformation) {
         return at.getWorld().spawn(at, ItemDisplay.class, d -> {
             d.setPersistent(false);
             d.setSilent(true);
@@ -505,7 +552,9 @@ public final class EmoteManager implements Listener {
             d.setTeleportDuration(Math.min(59, Math.max(0, interpolationTicks)));
             d.setInterpolationDelay(0);
             d.setInterpolationDuration(0);
-            d.setTransformationMatrix(matrix);
+            if (transformation != null) {
+                d.setTransformation(transformation);
+            }
         });
     }
 
@@ -541,34 +590,84 @@ public final class EmoteManager implements Listener {
         }
     }
 
+    // ------------------------------------------------------------------ hiding the real body
+
+    /**
+     * Hides the real player while the rig is shown.
+     * <ul>
+     *   <li>Java viewers: the player entity is hidden ({@code hideEntity}): body, armor, held items and name.</li>
+     *   <li>Bedrock viewers (Geyser cannot render item displays correctly): the rig is hidden from them and they keep
+     *       seeing the normal player, so nothing floats or appears rotated.</li>
+     *   <li>The player himself (third person camera): a short, constantly refreshed invisibility effect plus empty
+     *       equipment sent only to his own client. Nothing changes on the server: inventory, armor and effects stay
+     *       untouched and are re-sent when the emote ends. The effect lasts 2 seconds, so even a crash cannot leave
+     *       the player invisible.</li>
+     * </ul>
+     */
     private void hideBody(Player player, Session s) {
-        if (hideMode != HideMode.INVISIBILITY) {
-            for (Player viewer : Bukkit.getOnlinePlayers()) {
-                hideFrom(viewer, player, s);
-            }
+        boolean bedrockOwner = plugin.getBedrock().isBedrock(player);
+        for (Player viewer : Bukkit.getOnlinePlayers()) {
+            hideFrom(viewer, player, s);
         }
-        if (hideMode != HideMode.HIDE) {
-            s.previousInvisibility = player.getPotionEffect(PotionEffectType.INVISIBILITY);
-            player.addPotionEffect(new PotionEffect(PotionEffectType.INVISIBILITY, PotionEffect.INFINITE_DURATION, 0, true, false, false));
-            s.invisibilityApplied = true;
-        }
-        // the camera is inside the head: the owner never sees it; the rest only with self-view
+        // the camera is inside the head: the owner never sees it; the rest only with self-view (Java)
         if (s.head != null) {
             player.hideEntity(plugin, s.head);
         }
-        if (!selfView) {
-            for (ItemDisplay d : s.segments.values()) {
+        if (!selfView || bedrockOwner) {
+            for (ItemDisplay d : s.pieces.values()) {
                 player.hideEntity(plugin, d);
+            }
+        }
+        boolean selfHide = selfView && selfHideBody && !bedrockOwner;
+        if (selfHide || hideMode != HideMode.HIDE) {
+            s.previousInvisibility = player.getPotionEffect(PotionEffectType.INVISIBILITY);
+            s.invisibilityApplied = true;
+            refreshInvisibility(player);
+        }
+        if (selfHide) {
+            s.selfHidden = true;
+            Map<EquipmentSlot, ItemStack> empty = new EnumMap<>(EquipmentSlot.class);
+            for (EquipmentSlot slot : BODY_SLOTS) {
+                empty.put(slot, new ItemStack(Material.AIR));
+            }
+            try {
+                player.sendEquipmentChange(player, empty);
+            } catch (Throwable ignored) {
+                // very old API: the armor stays visible in third person for the owner only
             }
         }
     }
 
+    private static final EquipmentSlot[] BODY_SLOTS = {EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS,
+            EquipmentSlot.FEET, EquipmentSlot.HAND, EquipmentSlot.OFF_HAND};
+
+    private static final int INVISIBILITY_TICKS = 40;
+
+    private static void refreshInvisibility(Player player) {
+        player.addPotionEffect(new PotionEffect(PotionEffectType.INVISIBILITY, INVISIBILITY_TICKS, 0, true, false, false));
+    }
+
+    /** True for the invisibility effect applied by the emote (short, ambient, no particles, no icon). */
+    private static boolean isEmoteInvisibility(PotionEffect effect) {
+        return effect != null && !effect.isInfinite() && effect.getDuration() <= INVISIBILITY_TICKS && effect.isAmbient()
+                && !effect.hasParticles() && !effect.hasIcon() && effect.getAmplifier() == 0;
+    }
+
     private void hideFrom(Player viewer, Player player, Session s) {
-        if (viewer.equals(player) || plugin.getBedrock().isBedrock(viewer)) {
+        if (viewer.equals(player)) {
             return;
         }
-        viewer.hideEntity(plugin, player);
-        s.hiddenFrom.add(viewer.getUniqueId());
+        if (plugin.getBedrock().isBedrock(viewer)) {
+            for (Entity e : s.getEntities()) {
+                viewer.hideEntity(plugin, e);
+            }
+            s.bedrockViewers.add(viewer.getUniqueId());
+            return;
+        }
+        if (hideMode != HideMode.INVISIBILITY) {
+            viewer.hideEntity(plugin, player);
+            s.hiddenFrom.add(viewer.getUniqueId());
+        }
     }
 
     private void showBody(Player player, Session s) {
@@ -579,10 +678,11 @@ public final class EmoteManager implements Listener {
             }
         }
         s.hiddenFrom.clear();
+        s.bedrockViewers.clear();
         if (s.invisibilityApplied) {
             s.invisibilityApplied = false;
             PotionEffect now = player.getPotionEffect(PotionEffectType.INVISIBILITY);
-            if (now != null && now.isInfinite() && now.isAmbient() && !now.hasParticles()) {
+            if (isEmoteInvisibility(now)) {
                 player.removePotionEffect(PotionEffectType.INVISIBILITY);
                 PotionEffect previous = s.previousInvisibility;
                 if (previous != null) {
@@ -598,6 +698,23 @@ public final class EmoteManager implements Listener {
                 }
             }
             s.previousInvisibility = null;
+        }
+        if (s.selfHidden) {
+            s.selfHidden = false;
+            Map<EquipmentSlot, ItemStack> real = new EnumMap<>(EquipmentSlot.class);
+            EntityEquipment equipment = player.getEquipment();
+            if (equipment != null) {
+                for (EquipmentSlot slot : BODY_SLOTS) {
+                    ItemStack item = equipment.getItem(slot);
+                    real.put(slot, item == null ? new ItemStack(Material.AIR) : item);
+                }
+                try {
+                    player.sendEquipmentChange(player, real);
+                } catch (Throwable ignored) {
+                    // updateInventory below re-sends the inventory anyway
+                }
+            }
+            player.updateInventory();
         }
     }
 
@@ -658,14 +775,25 @@ public final class EmoteManager implements Listener {
             return;
         }
         skinCache.put(url, palette);
-        for (Session s : sessions.values()) {
+        for (Session s : new ArrayList<>(sessions.values())) {
             if (s.isModelEmote() || !url.equals(s.skinUrl)) {
                 continue;
             }
+            boolean wasArticulated = s.articulated;
             s.palette = palette;
-            for (Map.Entry<SkinPalette.Segment, ItemDisplay> e : s.segments.entrySet()) {
-                if (e.getValue().isValid()) {
-                    e.getValue().setItemStack(segmentItem(palette.color(e.getKey())));
+            Map<String, ItemStack> items = items(s);
+            if (wasArticulated != s.articulated) {
+                // the mode changed (component refused): rebuild the pieces
+                Player player = Bukkit.getPlayer(s.player);
+                if (player != null) {
+                    end(s, EndReason.INTERRUPTED, false);
+                }
+                continue;
+            }
+            for (Map.Entry<String, ItemStack> e : items.entrySet()) {
+                ItemDisplay d = s.pieces.get(e.getKey());
+                if (d != null && d.isValid()) {
+                    d.setItemStack(e.getValue());
                 }
             }
         }
@@ -726,6 +854,12 @@ public final class EmoteManager implements Listener {
                 return;
             }
         }
+        if (s.invisibilityApplied && s.elapsed % 20 == 0) {
+            PotionEffect now = player.getPotionEffect(PotionEffectType.INVISIBILITY);
+            if (now == null || isEmoteInvisibility(now)) {
+                refreshInvisibility(player);
+            }
+        }
         if (!s.definition.cancel().move()) {
             s.anchor = loc;
         }
@@ -747,78 +881,76 @@ public final class EmoteManager implements Listener {
         if (s.elapsed % updateInterval != 0) {
             return;
         }
-        Map<SkinPalette.Segment, Matrix4f> segmentPose = new EnumMap<>(SkinPalette.Segment.class);
-        Matrix4f[] headPose = new Matrix4f[1];
-        pose(s, player, s.definition.timeAt(s.elapsed + interpolationTicks), segmentPose, headPose);
-        for (Map.Entry<SkinPalette.Segment, ItemDisplay> e : s.segments.entrySet()) {
-            apply(e.getValue(), segmentPose.get(e.getKey()));
+        Map<String, Transformation> pose = pose(s, player, s.definition.timeAt(s.elapsed + interpolationTicks));
+        for (Map.Entry<String, ItemDisplay> e : s.pieces.entrySet()) {
+            apply(e.getValue(), pose.get(e.getKey()));
         }
-        apply(s.head, headPose[0]);
+        apply(s.head, pose.get(HEAD));
     }
 
-    private void apply(ItemDisplay display, Matrix4f matrix) {
-        if (display == null || matrix == null) {
+    private void apply(ItemDisplay display, Transformation transformation) {
+        if (display == null || transformation == null) {
             return;
         }
         display.setInterpolationDelay(0);
         display.setInterpolationDuration(interpolationTicks);
-        display.setTransformationMatrix(matrix);
+        display.setTransformation(transformation);
     }
 
     // ------------------------------------------------------------------ kinematics
 
-    private void pose(Session s, Player player, double time, Map<SkinPalette.Segment, Matrix4f> segments, Matrix4f[] head) {
+    /**
+     * Transformation of every piece at an animation time. Articulated pieces get the joint as translation (their model
+     * origin is the articulation, so the client rotates them exactly around the shoulder / hip); segment pieces and
+     * the head get the center of their box.
+     */
+    private Map<String, Transformation> pose(Session s, Player player, double time) {
         EmoteDefinition def = s.definition;
-        double armOffset = s.palette.isSlim() ? 0.34375 : 0.375;
-        float armWidth = s.palette.isSlim() ? 0.1875f : 0.25f;
-        Map<EmotePart, Matrix4f> parts = new EnumMap<>(EmotePart.class);
-        for (EmotePart part : EmotePart.values()) {
-            Matrix4f m;
-            EmoteDefinition.Pose p = def.sample(part, time);
-            if (part.parent() == null) {
-                m = new Matrix4f().rotateY((float) Math.toRadians(-s.yaw)).scale(rigScale);
-                m.translate((float) p.px(), (float) p.py(), (float) p.pz());
-            } else {
-                m = new Matrix4f(parts.get(part.parent()));
-                m.translate((float) (part.pivotX(armOffset) + p.px()), (float) (part.pivotY() + p.py()), (float) (part.pivotZ() + p.pz()));
-            }
-            if (part == EmotePart.HEAD && def.headLook()) {
-                float weight = def.animatesHead() ? 0.5f : 1f;
-                float lookYaw = MathUtil.clamp(MathUtil.wrapDegrees(player.getLocation().getYaw() - s.yaw), -70f, 70f) * weight;
-                float lookPitch = MathUtil.clamp(player.getLocation().getPitch(), -60f, 60f) * weight;
-                // look yaw: positive turns left in the rig frame (Minecraft yaw grows clockwise)
-                m.rotateY((float) Math.toRadians(-lookYaw)).rotateX((float) Math.toRadians(lookPitch));
-            }
-            double ax = p.rx();
-            double ay = part.isLimb() ? (part.side() < 0 ? p.ry() : -p.ry()) : p.ry();
-            double az = part.isLimb() ? p.rz() * part.side() : p.rz();
-            m.rotateZ((float) Math.toRadians(az)).rotateY((float) Math.toRadians(ay)).rotateX((float) Math.toRadians(ax));
-            parts.put(part, m);
+        float lookYaw = 0f;
+        float lookPitch = 0f;
+        if (def.headLook()) {
+            float weight = def.animatesHead() ? 0.5f : 1f;
+            lookYaw = MathUtil.clamp(MathUtil.wrapDegrees(player.getLocation().getYaw() - s.yaw), -70f, 70f) * weight;
+            lookPitch = MathUtil.clamp(player.getLocation().getPitch(), -60f, 60f) * weight;
         }
-        for (SkinPalette.Segment segment : SkinPalette.Segment.values()) {
-            EmotePart part = segment.part();
-            float h = (segment.rowTo() - segment.rowFrom()) / 16f;
-            float centerFromTop = (segment.rowFrom() + segment.rowTo()) / 32f;
-            float cy;
-            float w;
-            float d = 0.25f;
-            if (part == EmotePart.BODY) {
-                cy = 0.75f - centerFromTop;
-                w = 0.5f;
-            } else if (part.isArm()) {
-                cy = 0.125f - centerFromTop;
-                w = armWidth;
-            } else {
-                cy = -centerFromTop;
-                w = 0.25f;
+        Map<EmotePart, HumanoidPose.Joint> joints = HumanoidPose.compute(def, time, s.yaw, rigScale, s.palette.isSlim(), lookYaw, lookPitch);
+        Map<String, Transformation> out = new HashMap<>();
+        Quaternionf none = new Quaternionf();
+        if (s.articulated) {
+            for (EmotePart part : LIMB_PARTS) {
+                HumanoidPose.Joint j = joints.get(part);
+                out.put(part.name(), new Transformation(new Vector3f(j.position()), new Quaternionf(j.rotation()),
+                        new Vector3f(rigScale, rigScale, rigScale), none));
             }
-            segments.put(segment, new Matrix4f(parts.get(part)).translate(0, cy, 0).scale(w, h, d));
+        } else {
+            float armWidth = s.palette.isSlim() ? 0.1875f : 0.25f;
+            for (SkinPalette.Segment segment : SkinPalette.Segment.values()) {
+                EmotePart part = segment.part();
+                float h = (segment.rowTo() - segment.rowFrom()) / 16f;
+                float fromTop = (segment.rowFrom() + segment.rowTo()) / 32f;
+                float cy;
+                float w;
+                if (part == EmotePart.BODY) {
+                    cy = 0.75f - fromTop;
+                    w = 0.5f;
+                } else if (part.isArm()) {
+                    cy = 0.125f - fromTop;
+                    w = armWidth;
+                } else {
+                    cy = -fromTop;
+                    w = 0.25f;
+                }
+                HumanoidPose.Joint j = joints.get(part);
+                out.put(segment.name(), new Transformation(j.point(0, cy, 0, rigScale), new Quaternionf(j.rotation()),
+                        new Vector3f(w, h, 0.25f).mul(rigScale), none));
+            }
         }
-        head[0] = new Matrix4f(parts.get(EmotePart.HEAD))
-                .translate(0, 0.25f, 0)
-                .rotateY((float) Math.toRadians(headYawOffset))
-                .scale(headScale)
-                .translate(0, headYOffset, 0);
+        // player head: the skull is drawn 0.25 * size below the display origin, so the origin is moved up to center it
+        HumanoidPose.Joint neck = joints.get(EmotePart.HEAD);
+        Quaternionf headRotation = new Quaternionf(neck.rotation()).rotateY((float) Math.toRadians(headYawOffset));
+        out.put(HEAD, new Transformation(neck.point(0, 0.25f + headYOffset * headScale, 0, rigScale), headRotation,
+                new Vector3f(headScale * rigScale), none));
+        return out;
     }
 
     // ------------------------------------------------------------------ events
@@ -932,15 +1064,13 @@ public final class EmoteManager implements Listener {
         // forget the viewer in every other session
         for (Session other : sessions.values()) {
             other.hiddenFrom.remove(event.getPlayer().getUniqueId());
+            other.bedrockViewers.remove(event.getPlayer().getUniqueId());
         }
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onJoin(PlayerJoinEvent event) {
         Player viewer = event.getPlayer();
-        if (hideMode == HideMode.INVISIBILITY) {
-            return;
-        }
         for (Session s : sessions.values()) {
             Player emoting = Bukkit.getPlayer(s.player);
             if (!s.isModelEmote() && emoting != null) {

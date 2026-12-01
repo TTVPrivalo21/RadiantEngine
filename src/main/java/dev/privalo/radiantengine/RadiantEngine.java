@@ -253,10 +253,13 @@ public final class RadiantEngine extends JavaPlugin {
                     getLogger().info(line.startsWith("INFO") ? line.substring(5) : line);
                 }
             }
+            // emote rigs use items of the old pack: end them cleanly (body shown again) before swapping it
+            emoteManager.stopAll(dev.privalo.radiantengine.emote.EmoteManager.EndReason.INTERRUPTED);
             boolean firstLoad = registry.all().isEmpty();
             registry.replace(output.blueprints());
             itemResolver.setBranding(output.brandingCustomModelData(), output.brandingModel());
             itemResolver.setSkinCube(output.skinCubeCustomModelData(), output.skinCubeModel());
+            itemResolver.setEmoteLimbs(output.emoteLimbs());
             guiTextureReady = output.guiTexture();
             itemResolver.clearCache();
             if (mode == ReloadMode.MODELS || firstLoad) {

@@ -44,7 +44,7 @@ public final class ResourcePackGenerator {
     public record Output(Map<String, RigBlueprint> blueprints, List<String> log, int bones, boolean oraxenExported,
                          boolean oraxenChanged, int brandingCustomModelData, String brandingModel, boolean guiTexture,
                          List<String> guiReport, String zipSha1, long zipSize, int skinCubeCustomModelData,
-                         String skinCubeModel) {
+                         String skinCubeModel, boolean emoteLimbs) {
     }
 
     /** Pseudo model \/ bone of the custom logo item. */
@@ -53,6 +53,12 @@ public final class ResourcePackGenerator {
 
     /** Pseudo bone of the tintable cube used by the skin-colored emote rig. */
     public static final String SKIN_CUBE_BONE = "skin_cube";
+
+    /** Joint-pivoted emote models (assets/<ns>/models/radiant/emote/<name>.json). */
+    public static final String EMOTE_BODY = "body";
+    public static final String EMOTE_ARM = "arm";
+    public static final String EMOTE_ARM_SLIM = "arm_slim";
+    public static final String EMOTE_LEG = "leg";
 
     /** Pseudo bone name used for the whole-model icon. */
     public static final String ICON = "__icon";
@@ -198,11 +204,11 @@ public final class ResourcePackGenerator {
         }
         return new Output(blueprints, log, boneCount, exported, changed, brandingCmd, brandingModel,
                 packResult != null && packResult.guiTexture(), packResult == null ? List.of() : packResult.report(), zipSha1, zipSize,
-                packResult == null ? -1 : skinCubeCmd, skinCubeModel);
+                packResult == null ? -1 : skinCubeCmd, skinCubeModel, packResult != null && packResult.emoteLimbs());
     }
 
     /** Result of writing the pack: what the GUI may use and a report of GUI/icon files. */
-    private record PackResult(boolean guiTexture, int brandingCmd, List<String> report, int skinCubeCmd) {
+    private record PackResult(boolean guiTexture, int brandingCmd, List<String> report, int skinCubeCmd, boolean emoteLimbs) {
     }
 
     /** A model that gets a CustomModelData; {@code invalidate} clears it when validation fails. */
@@ -292,6 +298,35 @@ public final class ResourcePackGenerator {
                 invalid++;
             }
         }
+        // Joint-pivoted body parts of the emote rig (1.21.4+): the model origin (8, 8, 8) is the joint (shoulder, hip,
+        // neck side of the torso), so the ItemDisplay rotates each limb exactly around its articulation. Every band is
+        // colored with the custom_model_data colors of the item (sleeve / forearm / hand, thigh / shin / shoe...).
+        boolean limbsOk = false;
+        if (skinCmd[0] > 0) {
+            String texture = ns + ":item/radiant/emote/" + SKIN_CUBE_BONE;
+            Map<String, JsonObject> limbs = new LinkedHashMap<>();
+            // torso: pivot at the hips, 8x12x4 px, upper band rows 0-5, lower band rows 6-11
+            limbs.put(EMOTE_BODY, bandModel(texture, 4, 12, 6, 10, new double[][]{{14, 20}, {8, 14}}));
+            // arms: pivot at the shoulder (2 px below the top), 4 or 3 px wide
+            limbs.put(EMOTE_ARM, bandModel(texture, 6, 10, 6, 10, new double[][]{{6, 10}, {2, 6}, {-2, 2}}));
+            limbs.put(EMOTE_ARM_SLIM, bandModel(texture, 6.5, 9.5, 6, 10, new double[][]{{6, 10}, {2, 6}, {-2, 2}}));
+            // legs: pivot at the hip joint (top of the leg)
+            limbs.put(EMOTE_LEG, bandModel(texture, 6, 10, 6, 10, new double[][]{{4, 8}, {0, 4}, {-4, 0}}));
+            limbsOk = true;
+            for (Map.Entry<String, JsonObject> e : limbs.entrySet()) {
+                String path = ns + ":radiant/emote/" + e.getKey();
+                FileUtil.writeString(new File(packFolder, "assets/" + ns + "/models/radiant/emote/" + e.getKey() + ".json"),
+                        GSON.toJson(e.getValue()));
+                if (!validator.model(path)) {
+                    limbsOk = false;
+                    continue;
+                }
+                int bands = e.getValue().getAsJsonArray("elements").size();
+                FileUtil.writeString(validator.asset(path, "items", ".json"), PRETTY.toJson(bandDefinition(path, bands)));
+            }
+            report.add("emotes (extremidades articuladas 1.21.4+) -> " + (limbsOk ? "si" : "no"));
+        }
+
         if (logoCmd[0] > 0) {
             report.add("logo -> cmd " + logoCmd[0] + ", " + validator.rel(validator.asset(brandingModel, "items", ".json"))
                     + (branding.isCustom() ? " (personalizado: " + branding.getSource() + ")" : " (por defecto)"));
@@ -359,7 +394,74 @@ public final class ResourcePackGenerator {
         FileUtil.writeString(new File(packFolder, "pack.mcmeta"), PRETTY.toJson(mcmeta));
         FileUtil.writeBytes(new File(packFolder, "pack.png"), packIcon(branding, null));
         report.add("emotes (cubo de piel) -> " + (skinCmd[0] > 0 ? "cmd " + skinCmd[0] : "no disponible"));
-        return new PackResult(guiTexture, logoCmd[0], report, skinCmd[0]);
+        return new PackResult(guiTexture, logoCmd[0], report, skinCmd[0], limbsOk);
+    }
+
+    /**
+     * Box made of horizontal bands (one element per band, each with its own tint index). Coordinates in model pixels;
+     * (8, 8, 8) is the joint the ItemDisplay rotates around.
+     */
+    private static JsonObject bandModel(String texture, double x0, double x1, double z0, double z1, double[][] bands) {
+        JsonObject textures = new JsonObject();
+        textures.addProperty("0", texture);
+        textures.addProperty("particle", texture);
+        JsonArray elements = new JsonArray();
+        for (int i = 0; i < bands.length; i++) {
+            JsonObject faces = new JsonObject();
+            for (String face : new String[]{"north", "south", "east", "west", "up", "down"}) {
+                JsonObject f = new JsonObject();
+                f.add("uv", arr4(0, 0, 16, 16));
+                f.addProperty("texture", "#0");
+                f.addProperty("tintindex", i);
+                faces.add(face, f);
+            }
+            JsonObject element = new JsonObject();
+            element.add("from", arr3(x0, bands[i][0], z0));
+            element.add("to", arr3(x1, bands[i][1], z1));
+            element.add("faces", faces);
+            elements.add(element);
+        }
+        JsonObject model = new JsonObject();
+        model.addProperty("credit", "Generated by RadiantEngine");
+        model.add("textures", textures);
+        model.add("elements", elements);
+        return model;
+    }
+
+    /** Item definition whose tint index i reads color i of the item's custom_model_data component. */
+    private static JsonObject bandDefinition(String modelPath, int bands) {
+        JsonArray tints = new JsonArray();
+        for (int i = 0; i < bands; i++) {
+            JsonObject tint = new JsonObject();
+            tint.addProperty("type", "minecraft:custom_model_data");
+            tint.addProperty("index", i);
+            tint.addProperty("default", -1);
+            tints.add(tint);
+        }
+        JsonObject m = new JsonObject();
+        m.addProperty("type", "minecraft:model");
+        m.addProperty("model", modelPath);
+        m.add("tints", tints);
+        JsonObject definition = new JsonObject();
+        definition.add("model", m);
+        return definition;
+    }
+
+    private static JsonArray arr3(double a, double b, double c) {
+        JsonArray out = new JsonArray();
+        out.add(a);
+        out.add(b);
+        out.add(c);
+        return out;
+    }
+
+    private static JsonArray arr4(double a, double b, double c, double d) {
+        JsonArray out = new JsonArray();
+        out.add(a);
+        out.add(b);
+        out.add(c);
+        out.add(d);
+        return out;
     }
 
     /** 16x16 opaque white texture. */

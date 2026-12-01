@@ -28,6 +28,8 @@ public final class ItemResolver {
     private String brandingModelPath;
     private int skinCubeCustomModelData = -1;
     private String skinCubeModelPath;
+    private boolean emoteLimbs;
+    private static final boolean COLOR_COMPONENT_API = detectColorApi();
     private final Map<String, ItemStack> boneCache = new HashMap<>();
 
     public ItemResolver(RadiantEngine plugin) {
@@ -142,6 +144,61 @@ public final class ItemResolver {
         this.skinCubeCustomModelData = customModelData;
         this.skinCubeModelPath = modelPath;
         boneCache.remove("__skin_cube");
+    }
+
+    /** Joint-pivoted emote limbs generated in the last reload (needs 1.21.4+ items and the custom_model_data colors). */
+    public void setEmoteLimbs(boolean available) {
+        this.emoteLimbs = available;
+        boneCache.keySet().removeIf(k -> k.startsWith("__emote_"));
+    }
+
+    /** True when articulated limbs can be used: models in the pack, item_model and custom_model_data colors on the server. */
+    public boolean hasEmoteLimbs() {
+        return emoteLimbs && COLOR_COMPONENT_API && ModernItems.supported() && plugin.getSettings().useItemModel;
+    }
+
+    private static boolean detectColorApi() {
+        try {
+            ItemMeta.class.getMethod("getCustomModelDataComponent");
+            Class.forName("org.bukkit.inventory.meta.components.CustomModelDataComponent").getMethod("setColors", java.util.List.class);
+            return true;
+        } catch (ReflectiveOperationException | LinkageError e) {
+            return false;
+        }
+    }
+
+    /**
+     * Item of a joint-pivoted emote part ({@code body}, {@code arm}, {@code arm_slim}, {@code leg}) whose bands use
+     * {@code colors} (top to bottom). Null when articulated limbs are not available.
+     */
+    public ItemStack emoteLimb(String name, java.util.List<Color> colors) {
+        if (!hasEmoteLimbs()) {
+            return null;
+        }
+        String key = "__emote_" + name;
+        ItemStack base = boneCache.get(key);
+        if (base == null) {
+            base = new ItemStack(plugin.getSettings().baseItem);
+            ItemMeta meta = base.getItemMeta();
+            if (meta == null) {
+                return null;
+            }
+            ModernItems.setItemModel(meta, plugin.getSettings().namespace + ":radiant/emote/" + name);
+            meta.setDisplayName("radiant:emote_" + name);
+            base.setItemMeta(meta);
+            boneCache.put(key, base);
+        }
+        ItemStack item = base.clone();
+        ItemMeta meta = item.getItemMeta();
+        try {
+            org.bukkit.inventory.meta.components.CustomModelDataComponent component = meta.getCustomModelDataComponent();
+            component.setColors(new java.util.ArrayList<>(colors));
+            meta.setCustomModelDataComponent(component);
+            item.setItemMeta(meta);
+        } catch (Throwable e) {
+            return null;
+        }
+        return item;
     }
 
     public boolean hasSkinCube() {

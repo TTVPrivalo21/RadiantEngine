@@ -235,6 +235,9 @@ emotes:
   hide-mode: HIDE
   # El propio jugador ve su cuerpo de emote en tercera persona (la cabeza nunca, para no tapar la camara)
   self-view: true
+  # Con self-view: oculta tu cuerpo real solo en tu pantalla (F5) para que no se encime con el rig.
+  # Usa una invisibilidad de 2 s que se renueva y equipo vacio enviado solo a tu cliente; al terminar se restaura todo.
+  self-hide-body: true
   # Descarga la skin (textures.minecraft.net) para colorear torso, brazos y piernas. Sin ella: colores por defecto
   fetch-skin-colors: true
   # Con disfraz (/radiant disguise) se reproduce la animacion del modelo; false = no permitir emotes con disfraz

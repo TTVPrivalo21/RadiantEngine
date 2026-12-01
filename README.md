@@ -280,12 +280,18 @@ RadiantAPI.removeHologram("portal_spawn");
 
 Every player can play emotes with their own skin, with or without a model:
 
-- **Without a model:** RadiantEngine builds a temporary articulated humanoid rig (head, torso, arms and legs). The head
-  is a player head with the real skin; the torso, sleeves, hands, pants and shoes use the colors sampled from the
-  player's skin (base + outer layer). The real body is hidden from the other players with `hideEntity` (armor,
-  effects, inventory and state are never touched) and shown again instantly when the emote ends, is cancelled, or
-  the player dies, changes world, teleports or disconnects. Rig entities are non-persistent, so nothing is left
-  behind after a crash.
+- **Without a model:** RadiantEngine builds a temporary articulated humanoid rig. On 1.21.4+ it uses 6 display
+  entities (head, torso, two arms, two legs) whose models have their origin on the real joint (hips, shoulders, hip
+  joints, neck), so every limb rotates exactly around its articulation, also while the client interpolates. The head
+  is a player head with the real skin; sleeves, hands, shirt, pants and shoes are color bands sampled from the
+  player's skin (base + outer layer). Older servers use 15 colored segments instead.
+- **Hiding the real body:** other Java players stop seeing the player entity (`hideEntity`: body, armor, held items,
+  name); the emoting player stops seeing his own body in third person (`self-hide-body`: a 2 second invisibility
+  that is refreshed while the emote lasts, plus empty equipment sent only to his own client). Inventory, armor and
+  effects are never modified on the server and everything is restored instantly when the emote ends, is cancelled,
+  or the player moves, dies, changes world, teleports or disconnects. Bedrock (Geyser) viewers keep seeing the normal
+  player and never receive the rig, so nothing floats or appears rotated. Rig entities are non-persistent and the
+  invisibility expires by itself, so a crash leaves nothing behind.
 - **With a disguise:** the emote plays the model animation named in `model-animation` (default: the emote id).
 
 Default emotes (`plugins/RadiantEngine/emotes.yml`): `wave`, `dance`, `clap`, `sit`, `victory`, `bow`, `point`, `shrug`.
@@ -317,12 +323,12 @@ emotes:
 ```
 
 Parts: `root` (use `pos` to move the whole body), `body`, `head`, `right_arm`, `left_arm`, `right_leg`, `left_leg`.
-Global options live in `config.yml` under `emotes:` (`hide-mode: HIDE|INVISIBILITY|BOTH`, `self-view`,
+Global options live in `config.yml` under `emotes:` (`hide-mode: HIDE|INVISIBILITY|BOTH`, `self-view`, `self-hide-body`,
 `fetch-skin-colors`, `update-interval`, `interpolation-ticks`, fallback colors and `default-cancel`).
 
 > The limbs are colored from the skin (Minecraft cannot map a player skin onto arbitrary item models without core
-> shaders); the head always shows the real skin. Without the generated resource pack, the limbs fall back to the
-> closest vanilla blocks. If the face ever appears backwards on a custom client, set
+> shaders); the head always shows the real skin. The articulated limbs need the generated resource pack (send the new
+> pack after updating); without it, the limbs fall back to the closest vanilla blocks. If the face ever appears backwards on a custom client, set
 > `emotes.humanoid.head-yaw-offset: 180`.
 
 ## 3D Pets
@@ -655,13 +661,18 @@ If menu icons or models show the pink/black "missing texture" square:
 Requirements:
 
 - Java 21
-- Maven
+- Maven (optional when using `build-local.sh`)
 
 Clone the repository and run:
 
 ```bash
-mvn package
+./validate-yaml.sh   # checks every YAML resource with Bukkit's own parser
+./build-local.sh     # builds target/RadiantEngine-<version>.jar
 ```
+
+`build-local.sh` reads the version from `pom.xml`, deletes older `target/RadiantEngine-*.jar` files and builds with
+`./mvnw`, `mvn` or, when Maven is not installed, `javac` against the dependencies in `~/.m2`. With Maven you can
+also run `mvn package` directly.
 
 The compiled JAR will be generated inside:
 
